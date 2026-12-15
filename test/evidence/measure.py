@@ -1,5 +1,8 @@
 """Measure the test videos and simulated webcam clips with the real tracker. Writes numbers, not pictures.
 
+The simulated clips show whether the tracker can follow a clean movement in bad light. They are made to fit the
+detectors, so they say nothing about how real people move. The videos show accidents. Neither can choose a winner.
+
 Usage: .venv/bin/python test/evidence/measure.py   (needs testdata/, see testdata/SOURCES.txt)
 """
 from concurrent.futures import ProcessPoolExecutor
@@ -146,6 +149,12 @@ def swipes(path, cutout, light, fps, seed):
   return rows, plan
 
 
+def tilt_clip(path, light, fps, n, label):
+  rows, plan, _ = simulated(path, light, fps, n + 1)
+  save(f"tilts-{label}-{n}", rows, kind="tilts", plan=plan)
+  print("tilts", label, n, "done", flush=True)
+
+
 def swipe_clip(path, cutout, light, fps, n, label):
   rows, plan = swipes(path, cutout, light, fps, n + 1)
   save(f"swipes-{label}-{n}", rows, kind="swipes", plan=plan)
@@ -180,9 +189,7 @@ if __name__ == "__main__":
   if "tilts" in which:
     for label, light, fps in LIGHTS["tilts"]:
       for n, path in enumerate(faces):
-        rows, plan, _ = simulated(path, light, fps, n + 1)
-        save(f"tilts-{label}-{n}", rows, kind="tilts", plan=plan)
-      print("tilts", label, "done", flush=True)
+        jobs.append(pool.submit(tilt_clip, path, light, fps, n, label))
   if "swipes" in which:
     cutout = load_hand()
     for label, light, fps in LIGHTS["swipes"]:

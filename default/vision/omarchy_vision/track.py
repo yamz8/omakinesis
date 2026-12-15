@@ -1,9 +1,12 @@
 """Read the camera and measure the head and hand. Frames stay in memory and are never written."""
 
+import json
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
+import threading
 import time
 
 from .decide import Sample
@@ -25,6 +28,7 @@ def matrix_yaw(m) -> float:
 # movement. A short exposure at full gain keeps 30, and the dark picture is brightened before it is measured.
 SLOW = 20
 VERY_DARK = 9
+BRIGHT = 90
 FAST_EXPOSURE = {"auto_exposure": 1, "exposure_time_absolute": 300, "gain": 8}
 
 
@@ -94,6 +98,7 @@ class Measure:
       if r.hand_landmarks:
         s.hand_x = 1 - r.hand_landmarks[0][9].x  # middle knuckle, mirrored to the person's side
         self.palm_at = (s.hand_x, r.hand_landmarks[0][9].y)
+        s.hand_y = self.palm_at[1] * frame.shape[0] / frame.shape[1]
         s.hand = r.handedness[0][0].category_name
         s.palm = bool(r.gestures) and r.gestures[0][0].category_name == "Open_Palm"
     return s
@@ -104,15 +109,22 @@ class Measure:
         model.close()
 
 
+def saved_controls(device) -> Path:
+  """Where the camera's own settings wait while ours are in use, so that a crash can't lose them."""
+  folder = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omarchy-vision"
+  folder.mkdir(mode=0o700, exist_ok=True)
+  return folder / f"{Path(device).name}.json"
+
+
 class Camera:
   def __init__(self, device="/dev/video0", face=True, hand=True):
     # MediaPipe's native code logs to stderr whatever its log level, over whatever is on the screen.
     self.stderr = os.dup(2)
-    quiet = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(quiet, 2)
-    os.close(quiet)
-    self.cap, self.measure, self.device, self.restore = None, None, device, {}
+    self.cap, self.measure, self.device, self.dim = None, None, device, False
     try:
+      quiet = os.open(os.devnull, os.O_WRONLY)
+      os.dup2(quiet, 2)
+      os.close(quiet)
       self._open(device, face, hand)
     except BaseException:
       self.close()
@@ -121,6 +133,7 @@ class Camera:
   def _open(self, device, face, hand):
     import cv2
 
+    self._restore()  # left behind when an earlier run was killed
     self.measure = Measure(face, hand)
     self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     if not self.cap.isOpened():
@@ -128,46 +141,80 @@ class Camera:
     self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    for _ in range(5):
-      self.cap.read()
+    self._light(5)
     began = time.monotonic()
-    for _ in range(6):
-      self.cap.read()
-    self.dim = 6 / (time.monotonic() - began) < SLOW
-    if self.dim:
-      saved = camera_controls(device, FAST_EXPOSURE)
-      if len(saved) == len(FAST_EXPOSURE):
-        # Automatic exposure goes back last, since it locks the other two.
-        self.restore = {k: saved[k] for k in ("exposure_time_absolute", "gain", "auto_exposure")}
-        set_camera_controls(device, FAST_EXPOSURE)
-      else:
-        self.dim = False
+    self._light(6)
+    if 6 / (time.monotonic() - began) < SLOW:
+      self._go_fast()
+
+  def _light(self, count) -> float:
+    """Read some pictures and return how bright the last one is."""
+    light = None
+    for _ in range(count):
+      ok, frame = self.cap.read()
+      light = float(frame[::8, ::8].mean()) if ok else light
+    if light is None:
+      raise RuntimeError("The camera is not sending pictures.")
+    return light
+
+  def _go_fast(self):
+    own = camera_controls(self.device, FAST_EXPOSURE)
+    if len(own) < len(FAST_EXPOSURE):
+      return
+    # Automatic exposure goes back last, since it locks the other two.
+    own = {k: own[k] for k in ("exposure_time_absolute", "gain", "auto_exposure")}
+    saved_controls(self.device).write_text(json.dumps(own))
+    set_camera_controls(self.device, FAST_EXPOSURE)
+    # Automatic exposure hides how dark a room is. If it is bright after all, the pictures were slow for another reason.
+    self.dim = self._light(8) < BRIGHT
+    if not self.dim:
+      self._restore()
+
+  def _restore(self):
+    saved = saved_controls(self.device)
+    if saved.exists():
+      set_camera_controls(self.device, json.loads(saved.read_text()))
+      saved.unlink()
 
   def samples(self):
-    misses = 0
+    misses, bright_since = 0, None
     while True:
       ok, frame = self.cap.read()
       if ok:
-        misses = 0
-        yield self.measure.sample(frame, time.monotonic(), self.dim)
+        misses, now = 0, time.monotonic()
+        s = self.measure.sample(frame, now, self.dim)
+        if self.dim:
+          # Someone turned on a light.
+          bright_since = (bright_since or now) if s.light > BRIGHT else None
+          if bright_since and now - bright_since > 1:
+            self._restore()
+            self.dim = False
+        yield s
       else:
         misses += 1
         if misses > 30:
           raise RuntimeError("The camera stopped sending pictures.")
 
   def close(self):
-    if self.restore:
-      set_camera_controls(self.device, self.restore)
-      self.restore = {}
-    if self.cap:
-      self.cap.release()
-    if self.measure:
-      self.measure.close()
-      self.measure = None
-    if self.stderr is not None:
-      os.dup2(self.stderr, 2)
-      os.close(self.stderr)
-      self.stderr = None
+    """Every step runs, whatever happens to the others, and a second Ctrl+C can't stop it halfway."""
+    main = threading.current_thread() is threading.main_thread()
+    before = {n: signal.signal(n, signal.SIG_IGN) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)} if main else {}
+    cap, measure, stderr = self.cap, self.measure, self.stderr
+    self.cap = self.measure = self.stderr = None
+    try:
+      for step in (self._restore, cap and cap.release, measure and measure.close):
+        try:
+          if step:
+            step()
+        except Exception as error:
+          if stderr is not None:
+            os.write(stderr, f"omarchy-vision: {error}\n".encode())
+    finally:
+      if stderr is not None:
+        os.dup2(stderr, 2)
+        os.close(stderr)
+      for n, handler in before.items():
+        signal.signal(n, handler)
 
   def __enter__(self):
     return self

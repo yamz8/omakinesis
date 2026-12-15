@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "default/vision"))
-from omarchy_vision.decide import PalmSwipe, Sample, Tilt
+from omarchy_vision.decide import PalmSwipe, Sample, Tilt, Turn
 
 DATA = ROOT / "testdata/measured"
 
@@ -40,28 +40,48 @@ def match(events, windows):
   return right, wrong, missed, len(events) - used, delays
 
 
+def calibrated(detector, samples, seconds=3.0):
+  """The same start as the app: the first seconds with a face give the normal posture."""
+  seen = [s for s in samples if s.roll is not None]
+  first = [s for s in seen if s.t < seen[0].t + seconds]
+  detector.center(statistics.median(s.roll for s in first), statistics.median(s.yaw for s in first))
+  return detector
+
+
 def natural(tilt):
-  """People talking or signing, who never meant to control anything. Their own median posture is the neutral."""
+  """People talking or signing, who never meant to control anything."""
   rows = []
   for path in sorted(DATA.glob("video-*.jsonl")):
     info, samples = load(path)
-    seen = [s for s in samples if s.roll is not None]
-    if not seen:
-      continue
-    head, palm = Tilt(**tilt), PalmSwipe()
-    head.neutral = statistics.median(s.roll for s in seen)
-    head.neutral_yaw = statistics.median(s.yaw for s in seen)
-    rows.append((path.stem[6:], info["seconds"], len(seen) / len(samples), detect(head, samples), detect(palm, samples)))
+    face = sum(s.roll is not None for s in samples) / len(samples)
+    found = [detect(calibrated(d, samples), samples) for d in (Tilt(**tilt), Turn())] + [detect(PalmSwipe(), samples)]
+    rows.append((path.stem[6:], info["seconds"] / 60, face, *map(len, found)))
   return rows
+
+
+def trial(path):
+  """A recorded guided test by a real person: what fired within four seconds of each cue."""
+  cues, samples, neutral = [], [], (0.0, 0.0)
+  for row in map(json.loads, path.read_text().splitlines()):
+    if "note" not in row:
+      row.pop("events")
+      samples.append(Sample(**row))
+    elif "cue" in row["note"]:
+      cues.append((row["note"]["t"], row["note"]["cue"]))
+    elif "neutral" in row["note"]:
+      neutral = row["note"]["neutral"], row["note"]["neutral_yaw"]
+  detectors = [Tilt(), Turn(), PalmSwipe()]
+  for d in detectors[:2]:
+    d.center(*neutral)
+  events = [(s.t, e) for s in samples for d in detectors if (e := d.feed(s))]
+  return [(cue, [e for t, e in events if start <= t <= start + 4]) for start, cue in cues]
 
 
 def tilts(label, tilt):
   total, delays = [0] * 4, []
   for path in sorted(DATA.glob(f"tilts-{label}-*.jsonl")):
     info, samples = load(path)
-    head = Tilt(**tilt)
-    head.neutral = statistics.median(s.roll for s in samples if s.roll is not None and s.t < 2.5)
-    head.neutral_yaw = statistics.median(s.yaw for s in samples if s.yaw is not None and s.t < 2.5)
+    head = calibrated(Tilt(**tilt), samples, 2.5)
     windows = [(a, d + .3, "tilt-right" if peak > 0 else "tilt-left") for a, _, _, d, peak in info["plan"]]
     *counts, more = match(detect(head, samples), windows)
     total = [a + b for a, b in zip(total, counts)]
@@ -97,9 +117,15 @@ if __name__ == "__main__":
   for label in ("bright-30", "bright-10", "room-30", "dim-30"):
     counts, delays, palm = swipes(label)
     line(label, counts, delays, f"palm recognized in {palm:.0%} of still frames")
-  print("Accidents, people talking or signing")
+  print("Accidents, people talking or signing      minutes  face    tilt  turn swipe")
   rows = natural(tilt)
-  for name, seconds, face, head, palm in rows:
-    print(f"  {name[:44]:46}{seconds / 60:5.1f} min  face {face:4.0%}  tilt {len(head):3}  swipe {len(palm):3}")
-  minutes = sum(r[1] for r in rows) / 60
-  print(f"  total {minutes:.0f} min: tilt {sum(len(r[3]) for r in rows)}, swipe {sum(len(r[4]) for r in rows)}")
+  for name, minutes, face, *counts in rows:
+    print(f"  {name[:40]:42}{minutes:5.1f}   {face:4.0%}  " + "".join(f"{c:6}" for c in counts))
+  visible, total = sum(r[1] * r[2] for r in rows), sum(r[1] for r in rows)
+  for i, (name, minutes) in enumerate((("tilt", visible), ("turn", visible), ("swipe", total))):
+    count = sum(r[3 + i] for r in rows)
+    print(f"  {name}: {count} in {minutes:.0f} min{' with a face' if i < 2 else ''}, {count / minutes * 60:.0f} an hour")
+  for path in sorted((ROOT / "testdata").glob("*trial*.jsonl")):
+    print(f"Real person, {path.stem}")
+    for cue, fired in trial(path):
+      print(f"  asked {cue:12} fired {', '.join(fired) or '-'}")

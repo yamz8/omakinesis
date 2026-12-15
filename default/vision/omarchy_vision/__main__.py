@@ -64,19 +64,21 @@ class Session:
       start = start if start is not None else s.t
       if s.t - start > patience:
         raise RuntimeError(BLACK if self.black() else "I could not see your face. Sit in front of the camera and try again.")
-    rolls, yaws, end = [], [], None
-    while end is None or self.last.t < end:
-      s, _ = self.step(title="Learning how you normally sit", line="Look at the screen")
-      end = end if end is not None else s.t + seconds
-      if s.roll is not None:
-        rolls.append(s.roll)
-        yaws.append(s.yaw or 0.0)
-    if len(rolls) < 10:
-      raise RuntimeError("I lost sight of your face. Please try again.")
+    for _ in range(5):
+      began, rolls, yaws = self.last.t, [], []
+      while self.last.t < began + seconds:
+        s, _ = self.step(title="Learning how you normally sit", line="Look at the screen and hold still")
+        if s.roll is not None:
+          rolls.append(s.roll)
+          yaws.append(s.yaw or 0.0)
+      if len(rolls) >= 10 and statistics.pstdev(rolls) < 3 and statistics.pstdev(yaws) < 5:
+        break
+    else:
+      raise RuntimeError("I could not get a steady look at your face. Please try again.")
     roll, yaw = statistics.median(rolls), statistics.median(yaws)
     self.detectors = {"tilt": Tilt(), "turn": Turn(), "swipe": PalmSwipe()}
     for kind in ("tilt", "turn"):
-      self.detectors[kind].neutral, self.detectors[kind].neutral_yaw = roll, yaw
+      self.detectors[kind].center(roll, yaw)
     self.note(neutral=roll, neutral_yaw=yaw)
 
 
@@ -85,43 +87,47 @@ def ready(session, kind, patience, **view):
   d = session.detectors[kind]
   line = "Hold up your open palm" if kind == "swipe" else "Back to the center"
   session.run(1.0, kind=kind, line=line, **view)
-  session.run(patience, until=lambda _: d.armed, kind=kind, line=line, **view)
-  return d.armed
+  session.run(patience, until=lambda _: d.centered, kind=kind, line=line, **view)
+  return d.centered
 
 
 def ask(session, kind, side, window, **view):
   start = session.last.t
   session.note(cue=f"{kind}-{side}", t=start)
   hit = lambda events: any(e.startswith(kind) for e in events)
-  seen = [(t - start, e) for t, e in session.run(window, until=hit, kind=kind, side=side, line=HOW[kind][1].format(side), **view)
-          if e.startswith(kind)]
+  every = session.run(window, until=hit, kind=kind, side=side, line=HOW[kind][1].format(side), **view)
+  seen = [(t - start, e) for t, e in every if e.startswith(kind)]
+  others = [e for _, e in every if not e.startswith(kind)]
   if not seen:
-    return "missed", None
-  return ("right" if seen[0][1] == f"{kind}-{side}" else "wrong_way"), seen[0][0]
+    return "missed", None, others
+  # The palm is held before the arrow shows, the head after it. Count the hold for both.
+  held = session.detectors[kind].arm if kind == "swipe" else 0
+  return ("right" if seen[0][1] == f"{kind}-{side}" else "wrong_way"), seen[0][0] + held, others
 
 
-SAY = {"right": ("Got it", "good"), "wrong_way": ("Wrong way", "bad"), "missed": ("Missed", "bad")}
+SAY = {"right": ("Got it", "good"), "wrong_way": ("Wrong way", "bad"), "missed": ("Missed", "bad"), "not_ready": ("Skipped", "bad")}
 
 
 def method(session, kind, count, rng):
   title = HOW[kind][0]
   session.run(4, kind=kind, title=title, line=KINDS[kind])
   for side in ("left", "right"):
-    ready(session, kind, 15, title=title, footer="Try it once, this one is not counted")
-    outcome, _ = ask(session, kind, side, 15, title=title, footer="Try it once, take your time")
+    if not ready(session, kind, 15, title=title, footer="Try it once, this one is not counted"):
+      continue
+    outcome, *_ = ask(session, kind, side, 15, title=title, footer="Try it once, take your time")
     line, mark = SAY[outcome]
     session.run(0.9, kind=kind, title=title, line=line, mark=mark)
   sides = [("left", "right")[i % 2] for i in range(count)]
   rng.shuffle(sides)
-  score, times = {"tries": count, "right": 0, "wrong_way": 0, "missed": 0, "not_ready": 0}, []
+  score, times = {"tries": count, "right": 0, "wrong_way": 0, "missed": 0, "not_ready": 0, "others": 0}, []
   for i, side in enumerate(sides):
     footer = f"{i + 1} of {count}"
     if ready(session, kind, 8, title=title, footer=footer):
-      outcome, took = ask(session, kind, side, 4, title=title, footer=footer)
+      outcome, took, others = ask(session, kind, side, 4, title=title, footer=footer)
+      score["others"] += len(others)
       times += [took] if outcome == "right" else []
     else:
-      outcome = "missed"
-      score["not_ready"] += 1
+      outcome = "not_ready"
     score[outcome] += 1
     line, mark = SAY[outcome]
     session.run(0.7, kind=kind, title=title, line=line, mark=mark, footer=footer)
@@ -131,7 +137,9 @@ def method(session, kind, count, rng):
 def guided(session, count=6, natural=60, rng=None):
   rng = rng or random.Random()
   session.calibrate()
-  result = {kind: method(session, kind, count, rng) for kind in KINDS}
+  order = rng.sample(list(KINDS), len(KINDS))  # so that practice and tiredness don't always help the same one
+  result = {kind: method(session, kind, count, rng) for kind in order}
+  result["order"] = order
   session.note(natural=True, t=session.last.t)
   seen = session.run(natural, title="Last part: no movements to make", line="Read, look around, scratch your head",
                      footer="{left} seconds left")
@@ -146,6 +154,8 @@ def summary(r):
           ["Right", *(f"{r[k]['right']} of {r[k]['tries']}" for k in KINDS)],
           ["Wrong way", *(str(r[k]["wrong_way"]) for k in KINDS)],
           ["Missed", *(str(r[k]["missed"]) for k in KINDS)],
+          ["Never ready", *(str(r[k]["not_ready"]) for k in KINDS)],
+          ["Set off another", *(str(r[k]["others"]) for k in KINDS)],
           ["Usual time", *(f"{r[k]['seconds']} s" if r[k]["seconds"] else "-" for k in KINDS)],
           [f"Accidents in {r['natural_seconds']} s", *(str(r["accidents"][k]) for k in KINDS)]]
   return "\n".join("  " + "".join(f"{cell:<{20 if i == 0 else 13}}" for i, cell in enumerate(row)) for row in rows)
@@ -167,10 +177,12 @@ def main():
   # Closing the terminal must still put the camera's settings back.
   for name in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(name, signal.default_int_handler)
-  RUNS.mkdir(mode=0o700, exist_ok=True)
-  path = RUNS / f"{args.verb}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+  RUNS.mkdir(exist_ok=True)
+  RUNS.chmod(0o700)
+  # Only the test is recorded. Where someone looks all day is nobody's business, so free practice leaves nothing.
+  path = RUNS / f"test-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
   try:
-    with Camera() as camera, path.open("w") as log:
+    with Camera() as camera, (path if args.verb == "test" else Path("/dev/null")).open("w") as log:
       window = Window(camera.measure)
       session = Session(camera.samples(), window.paint, log)
       if args.verb == "test":
@@ -180,10 +192,13 @@ def main():
         session.run(8, title=best, line="Done, thank you", footer="This window closes in {left}")
       else:
         session.calibrate()
-        said, until = HOW[args.kind][0], session.last.t + args.seconds
+        said, clear, until = HOW[args.kind][0], 0.0, session.last.t + args.seconds
         while session.last.t < until:
           for _, event in session.run(0.5, kind=args.kind, title="Free practice, nothing is switched", line=said):
-            said = f"Would switch {event.partition('-')[2]}" if event.startswith(args.kind) else said
+            if event.startswith(args.kind):
+              said, clear = f"Would switch {event.partition('-')[2]}", session.last.t + 1.5
+          if session.last.t > clear:
+            said = HOW[args.kind][0]
       window.close()
   except (KeyboardInterrupt, Closed):
     print("\n  Stopped. The camera is off.")
