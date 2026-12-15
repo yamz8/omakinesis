@@ -12,6 +12,7 @@ class Sample:
   yaw: float | None = None  # degrees away from facing the camera
   palm: bool = False
   hand_x: float | None = None  # 0 at the person's far left, 1 at their far right
+  light: float | None = None  # how bright the picture is, 0 to 255
   hand: str = ""  # which hand the tracker sees, Left or Right
 
 

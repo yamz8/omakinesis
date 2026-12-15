@@ -16,6 +16,8 @@ RUNS = Path(__file__).resolve().parents[3] / "runs"
 BOLD, DIM, GREEN, RED, OFF = "\033[1m", "\033[2m", "\033[32m", "\033[31m", "\033[0m"
 ARROW = {"left": "◀ ◀ ◀   LEFT", "right": "RIGHT   ▶ ▶ ▶"}
 
+BLACK = "The picture is black. Open the lid, uncover the camera or turn on a light."
+
 
 class Session:
   """Feeds both detectors, records measurements only, and draws one screen."""
@@ -63,14 +65,17 @@ class Session:
       if s.t >= end or (until and any(until(e) for e in events)):
         return seen
 
+  def black(self):
+    return self.last.light is not None and self.last.light < 4
+
   def calibrate(self, seconds=3.0, patience=60.0):
     start = None
     while self.last.roll is None:
       s, _ = self.step()
       start = start if start is not None else s.t
       if s.t - start > patience:
-        raise RuntimeError("I could not see your face. Check the light and the camera cover, then try again.")
-      self.draw("Looking for you", "Sit where the camera can see your face")
+        raise RuntimeError(BLACK if self.black() else "I could not see your face. Sit in front of the camera and try again.")
+      self.draw("Looking for you", BLACK if self.black() else "Sit where the camera can see your face")
     rolls, yaws, end = [], [], None
     while end is None or self.last.t < end:
       s, _ = self.step()

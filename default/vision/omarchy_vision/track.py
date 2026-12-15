@@ -61,17 +61,23 @@ class Measure:
   def brighten(self, frame):
     """Average the last three pictures, so the noise of a dark one does not hide the hand, then stretch it."""
     import numpy as np
-    self.recent = [*self.recent[-2:], frame.astype(np.float32)]
-    calm = self.cv2.GaussianBlur(np.mean(self.recent, axis=0), (5, 5), 0)
-    white = max(8.0, float(np.percentile(calm, 97)))
-    return (np.clip(calm / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
+    self.recent = [*self.recent[-2:], frame]
+    # The sum keeps the steps between dark shades that an average in whole numbers would lose.
+    total = np.zeros(frame.shape, np.uint16)
+    for one in self.recent:
+      total = self.cv2.add(total, one, dtype=self.cv2.CV_16U)
+    total = self.cv2.GaussianBlur(total, (5, 5), 0)
+    white = max(8.0 * len(self.recent), float(np.percentile(total[::4, ::4], 97)))
+    table = (np.clip(np.arange(766) / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
+    return table[total]
 
   def sample(self, frame, t, dim=False) -> Sample:
+    light = float(frame[::8, ::8].mean())
     if dim:
       frame = self.brighten(frame)
     ms = self.last_ms = max(self.last_ms + 1, int(t * 1000))
     image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB))
-    s = Sample(t=t)
+    s = Sample(t=t, light=light)
     if self.face:
       r = self.face.detect_for_video(image, ms)
       if r.face_landmarks:
