@@ -1,7 +1,91 @@
 #!/bin/bash
 
-# omarchy:summary=Control the desktop with head and hand movements (practice mode only for now)
-# omarchy:args=<test|watch>
+# omarchy:summary=Switch workspaces by tilting your head, seen by the laptop camera
+# omarchy:args=<on|off|toggle|status|watch|test>
+
+set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
-PYTHONPATH="$ROOT/default/vision" exec "$ROOT/.venv/bin/python" -m omarchy_vision "$@"
+UNIT=omarchy-vision
+STATE="$XDG_RUNTIME_DIR/omarchy-vision/state.json"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/vision.json"
+
+usage() {
+  cat <<EOF
+Usage: omarchy-vision <command>
+
+  on        Turn the camera on and switch workspaces with a head tilt
+  off       Turn it off and release the camera
+  toggle    Turn it on or off
+  status    Show whether it is on, and how often it switched
+  watch <tilt|turn|swipe>
+            Practice in a camera window; nothing is switched
+  test      Compare the three movements, about four minutes
+
+Settings: $CONFIG
+EOF
+}
+
+active() {
+  systemctl --user --quiet is-active "$UNIT"
+}
+
+phase() {
+  jq -r '.phase' "$STATE" 2>/dev/null || echo off
+}
+
+refresh_shell() {
+  omarchy-shell -q yamz8.vision refresh >/dev/null 2>&1 || true
+}
+
+turn_on() {
+  if active; then
+    echo "Head tilt is already on."
+    return
+  fi
+  if [[ ! -e $CONFIG ]]; then
+    printf '{\n  "angle": 16,\n  "hold": 0.8,\n  "reverse": false\n}\n' >"$CONFIG"
+  fi
+  # A unit of its own: one at a time, it outlives this terminal, and cleaning up happens even if it is killed.
+  systemd-run --user --quiet --collect --unit="$UNIT" --description="Head tilt" \
+    --property=TimeoutStopSec=5 --property=Nice=5 \
+    --property=ExecStopPost="$ROOT/bin/omarchy-vision clean" \
+    "$ROOT/bin/omarchy-vision" run
+  echo "Head tilt is on. Sit upright for a moment, then tilt and hold until the ring is full."
+  sleep 1
+  refresh_shell
+}
+
+turn_off() {
+  if active; then
+    systemctl --user stop "$UNIT"
+  fi
+  refresh_shell
+  echo "Head tilt is off."
+}
+
+case ${1:-} in
+  on) turn_on ;;
+  off) turn_off ;;
+  toggle) if active; then turn_off; else turn_on; fi ;;
+  status)
+    if active; then
+      echo "Head tilt is on ($(phase))"
+      jq -r '"Switched \(.switches) times, \(.cancelled // 0) tilts not held to the end"' "$STATE"
+    else
+      echo "Head tilt is off"
+    fi
+    ;;
+  run | clean | watch | test)
+    if [[ $1 == watch || $1 == test ]] && active; then
+      echo "Head tilt is using the camera. Run omarchy-vision off first." >&2
+      exit 1
+    fi
+    PYTHONPATH="$ROOT/default/vision" exec "$ROOT/.venv/bin/python" -m omarchy_vision "$@"
+    ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

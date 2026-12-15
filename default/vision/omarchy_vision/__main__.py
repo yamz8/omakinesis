@@ -1,4 +1,4 @@
-"""omarchy-vision: compare head tilt, head turn and palm swipe in a practice window. Nothing is switched."""
+"""omarchy-vision: switch workspaces with a head tilt, or practice the movements in a window."""
 
 import argparse
 from dataclasses import asdict
@@ -170,13 +170,19 @@ def main():
   watch = sub.add_parser("watch", help="Try one movement freely until stopped")
   watch.add_argument("kind", choices=KINDS)
   watch.add_argument("--seconds", type=float, default=600)
+  sub.add_parser("run", help="What `on` starts in the background")
+  sub.add_parser("clean", help="What runs after it ends")
   args = parser.parse_args()
 
-  from .track import Camera
-  from .window import Closed, Window
   # Closing the terminal must still put the camera's settings back.
   for name in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(name, signal.default_int_handler)
+  if args.verb in ("run", "clean"):
+    from . import live
+    return getattr(live, args.verb)()
+
+  from .track import Camera
+  from .window import Closed, Window
   RUNS.mkdir(exist_ok=True)
   RUNS.chmod(0o700)
   # Only the test is recorded. Where someone looks all day is nobody's business, so free practice leaves nothing.

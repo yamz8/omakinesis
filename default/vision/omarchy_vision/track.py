@@ -109,11 +109,22 @@ class Measure:
         model.close()
 
 
-def saved_controls(device) -> Path:
-  """Where the camera's own settings wait while ours are in use, so that a crash can't lose them."""
+def runtime_folder() -> Path:
   folder = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omarchy-vision"
   folder.mkdir(mode=0o700, exist_ok=True)
-  return folder / f"{Path(device).name}.json"
+  return folder
+
+
+def saved_controls(device) -> Path:
+  """Where the camera's own settings wait while ours are in use, so that a crash can't lose them."""
+  return runtime_folder() / f"{Path(device).name}.json"
+
+
+def restore_controls(device) -> None:
+  saved = saved_controls(device)
+  if saved.exists():
+    set_camera_controls(device, json.loads(saved.read_text()))
+    saved.unlink()
 
 
 class Camera:
@@ -121,6 +132,7 @@ class Camera:
     # MediaPipe's native code logs to stderr whatever its log level, over whatever is on the screen.
     self.stderr = os.dup(2)
     self.cap, self.measure, self.device, self.dim = None, None, device, False
+    self.pictures = 0
     try:
       quiet = os.open(os.devnull, os.O_WRONLY)
       os.dup2(quiet, 2)
@@ -171,16 +183,19 @@ class Camera:
       self._restore()
 
   def _restore(self):
-    saved = saved_controls(self.device)
-    if saved.exists():
-      set_camera_controls(self.device, json.loads(saved.read_text()))
-      saved.unlink()
+    restore_controls(self.device)
 
-  def samples(self):
+  def samples(self, skip=lambda: False):
+    """Measures each picture, except those that skip() says to let pass."""
     misses, bright_since = 0, None
     while True:
+      if skip() and self.cap.grab():
+        self.pictures += 1
+        misses = 0
+        continue
       ok, frame = self.cap.read()
       if ok:
+        self.pictures += 1
         misses, now = 0, time.monotonic()
         s = self.measure.sample(frame, now, self.dim)
         if self.dim:

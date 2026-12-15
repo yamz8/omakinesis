@@ -200,5 +200,72 @@ with track.Camera() as c:
   for s in c.samples():
     if not c.dim: break
   assert state == OWN, "turning on a light goes back to automatic exposure"
+# Live: a tilt switches workspaces. The person, desktop and clock are fake.
+from omarchy_vision import live
+now = [0.0]
+class Desktop:
+  def __init__(self, locked=lambda: False): self.locked, self.steps = locked, []
+  def switch(self, step): self.steps.append(step)
+class Sitter:
+  """segments: (seconds, roll); None is an empty chair."""
+  rate = 30
+  def __init__(self, segments): self.segments, self.measured, self.pictures, self.dim, self.opened = segments, [], 0, False, 0
+  def __call__(self, *_, **__): return self
+  def __enter__(self): self.opened += 1; return self
+  def __exit__(self, *_): pass
+  def samples(self, skip):
+    while self.segments:
+      seconds, roll = self.segments.pop(0)
+      for _ in range(round(seconds * self.rate)):
+        now[0] += 1 / self.rate
+        self.pictures += 1
+        if not skip():
+          self.measured.append(now[0])
+          yield Sample(t=now[0], roll=roll, yaw=None if roll is None else 0, light=50)
+    raise KeyboardInterrupt
+def sit(segments, desktop=None, **options):
+  now[0] = 100.0
+  desktop, sitter, state = desktop or Desktop(), Sitter(segments), live.State()
+  def sleep(seconds):
+    now[0] += seconds
+    if now[0] > 200: raise KeyboardInterrupt
+  l = live.Live(live.DEFAULTS | options, desktop, state, camera=sitter, clock=lambda: now[0], sleep=sleep)
+  global seen_phase
+  try: l.run()
+  except KeyboardInterrupt: pass
+  seen_phase = state.now["phase"]
+  return desktop.steps, sitter, l
+assert sit([(4, 3), (1.2, 23), (2, 3), (1.2, -17), (1, 3)])[0] == ["+1", "-1"], "right is the next workspace"
+assert sit([(4, 3), (1.2, 23), (1, 3)], reverse=True)[0] == ["-1"]
+assert sit([(4, 3), (.6, 23), (1, 3)])[0] == [], "straightening up before the ring is full cancels"
+assert sit([(4, 3), (.6, 23), (1, 3)])[2].cancelled == 1
+assert sit([(.5, 3), (.5, 25), (.5, 3), (.5, 25), (.5, 3)])[0] == [], "nothing switches before the center is known"
+assert sit([(4, 3), (1.2, 23), (1, 3)], Desktop(lambda: now[0] > 104.5))[0] == [], "a locked screen is never switched"
+steps, sitter, _ = sit([(4, 3), (1.2, 23), (1, 3)], Desktop(lambda: now[0] < 105))
+assert steps == ["+1"] and sitter.measured[0] > 105, "the camera stays off while the screen is locked"
+_, sitter, _ = sit([(20, 3)], Desktop(lambda: now[0] > 110))
+assert sitter.measured[-1] < 111.5, "locking the screen turns the camera off"
+assert sit([(4, 3), (.75, 23), (1, 3)])[0] == [] and sit([(4, 3), (.75, 23), (1, 3)], hold=.5)[0] == ["+1"], "the hold in the settings counts"
+steps, sitter, _ = sit([(30, None), (3, 3)])
+assert sum(120 < t < 125 for t in sitter.measured) <= 16, "an empty chair costs little"
+Sitter.rate = 10
+assert sit([(290, 3)])[1].opened == 1 and sit([(330, 3), (5, 3)])[1].opened == 2, "a camera that became slow is opened again, not too often"
+Sitter.rate = 30
+sit([(8, None)], Desktop())
+assert seen_phase == "away", "an empty chair is shown as such"
+assert len(sit([(3, 3), (30, 3)])[1].measured) < 340, "a still head is measured 10 times a second"
+assert json.loads(live.State().path.read_text())["phase"] == "watching"
+state.update(auto_exposure="1", gain="8")
+track.saved_controls("/dev/video0").write_text(json.dumps(OWN))
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
+live.clean()
+assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "off", "a killed run still ends with the camera as it was and the bar off"
+live.settings_path().parent.mkdir(); live.settings_path().write_text('{"hold": 1}')
+assert live.settings()["hold"] == 1 and live.settings()["angle"] == 16
+for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}'):
+  live.settings_path().write_text(bad)
+  try: live.settings()
+  except RuntimeError: continue
+  raise AssertionError(bad)
 PY
 echo "ok - movements fire only when meant, and the camera is always put back"
