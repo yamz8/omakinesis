@@ -24,6 +24,7 @@ def matrix_yaw(m) -> float:
 # In a dim room the webcam lengthens its exposure and drops to 5 or 10 pictures a second, too slow to follow a
 # movement. A short exposure at full gain keeps 30, and the dark picture is brightened before it is measured.
 SLOW = 20
+VERY_DARK = 9
 FAST_EXPOSURE = {"auto_exposure": 1, "exposure_time_absolute": 300, "gain": 8}
 
 
@@ -49,6 +50,7 @@ class Measure:
     self.cv2, self.mp, self.last_ms = cv2, mp, -1
     self.face = self.hand = None
     self.recent = []
+    self.picture, self.eyes, self.palm_at = None, None, None  # what the window draws, mirrored
     video = vision.RunningMode.VIDEO
     if face:
       self.face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
@@ -58,10 +60,11 @@ class Measure:
       self.hand = vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
         base_options=BaseOptions(model_asset_path=str(MODELS / "gesture_recognizer.task")), running_mode=video))
 
-  def brighten(self, frame):
-    """Average the last three pictures, so the noise of a dark one does not hide the hand, then stretch it."""
+  def brighten(self, frame, light):
+    """Stretch a dark picture. Only when it is very dark, average three first: that calms the noise which hides
+    the hand, but also smears a fast one."""
     import numpy as np
-    self.recent = [*self.recent[-2:], frame]
+    self.recent = [*self.recent[-2:], frame] if light < VERY_DARK else [frame]
     # The sum keeps the steps between dark shades that an average in whole numbers would lose.
     total = np.zeros(frame.shape, np.uint16)
     for one in self.recent:
@@ -74,20 +77,23 @@ class Measure:
   def sample(self, frame, t, dim=False) -> Sample:
     light = float(frame[::8, ::8].mean())
     if dim:
-      frame = self.brighten(frame)
+      frame = self.brighten(frame, light)
     ms = self.last_ms = max(self.last_ms + 1, int(t * 1000))
     image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB))
     s = Sample(t=t, light=light)
+    self.picture, self.eyes, self.palm_at = frame, None, None
     if self.face:
       r = self.face.detect_for_video(image, ms)
       if r.face_landmarks:
         points = r.face_landmarks[0]
         s.roll = eye_roll(points[RIGHT_EYE], points[LEFT_EYE], frame.shape[1], frame.shape[0])
         s.yaw = matrix_yaw(r.facial_transformation_matrixes[0])
+        self.eyes = [(1 - points[i].x, points[i].y) for i in (LEFT_EYE, RIGHT_EYE)]
     if self.hand:
       r = self.hand.recognize_for_video(image, ms)
       if r.hand_landmarks:
         s.hand_x = 1 - r.hand_landmarks[0][9].x  # middle knuckle, mirrored to the person's side
+        self.palm_at = (s.hand_x, r.hand_landmarks[0][9].y)
         s.hand = r.handedness[0][0].category_name
         s.palm = bool(r.gestures) and r.gestures[0][0].category_name == "Open_Palm"
     return s
@@ -122,7 +128,6 @@ class Camera:
     self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     for _ in range(5):
       self.cap.read()
     began = time.monotonic()

@@ -37,13 +37,21 @@ class Tilt:
     self.progress = 0.0
     self._last = None
 
-  def feed(self, s: Sample) -> str | None:
+  name = "tilt"
+
+  def read(self, s: Sample) -> float | None:
+    """Degrees away from this person's normal posture, positive to their right. None when it can't count."""
     if s.roll is None or (s.yaw is not None and abs(s.yaw - self.neutral_yaw) > self.max_yaw):
+      return None
+    return s.roll - self.neutral
+
+  def feed(self, s: Sample) -> str | None:
+    raw = self.read(s)
+    if raw is None:
       # A lost or turned-away face drops the hold, but does not count as a return to center.
       self.value, self.side, self.progress, self._last = None, "", 0.0, None
       self._calm_from = self._left = None
       return None
-    raw = s.roll - self.neutral
     if self.value is None or self._last is None:
       self.value = raw
     else:
@@ -78,14 +86,27 @@ class Tilt:
     self.progress = min(1.0, (s.t - self.since) / self.hold)
     if self.progress >= 1.0 and size >= self.angle * 0.8:
       self.armed, self.side, self.progress = False, "", 0.0
-      return f"tilt-{side}"
+      return f"{self.name}-{side}"
     return None
+
+
+class Turn(Tilt):
+  """The same held movement, but looking to one side and back."""
+
+  name = "turn"
+
+  def __init__(self, angle=25.0, hold=0.5, steady=12.0, rise=0.6, **more):
+    super().__init__(angle=angle, hold=hold, steady=steady, rise=rise, **more)
+
+  def read(self, s: Sample) -> float | None:
+    return None if s.yaw is None else self.neutral_yaw - s.yaw
 
 
 class PalmSwipe:
   """An open palm held still arms it; a quick sideways move of the hand then fires."""
 
-  def __init__(self, arm=0.5, distance=0.2, window=0.5, cooldown=0.8, still=0.05, lost=0.35):
+  def __init__(self, arm=0.5, distance=0.2, window=0.5, cooldown=0.8, still=0.05, lost=0.35, mixup=0.2):
+    self.mixup = mixup
     self.arm, self.distance, self.window = arm, distance, window
     self.cooldown, self.still, self.lost = cooldown, still, lost
     self.armed = False
@@ -93,7 +114,7 @@ class PalmSwipe:
     self._trail: list[tuple[float, float]] = []
     self._still_from: tuple[float, float] | None = None
     self._seen = None
-    self._hand = ""
+    self._hand, self._other = "", None
     self._quiet_until = -1.0
 
   def _reset(self):
@@ -106,9 +127,15 @@ class PalmSwipe:
       return None
     self._seen = s.t
     if s.hand != self._hand:
-      # The tracker changed to the other hand. The distance between two hands is not a movement.
+      # The tracker changed to the other hand, and the distance between two hands is not a movement. In a blurred
+      # picture it can also name the same hand wrongly for a moment, so wait before believing it.
+      if self._other is None:
+        self._other = s.t
+      if self._hand and s.t - self._other < self.mixup:
+        return None
       self._hand = s.hand
       self._reset()
+    self._other = None
     if not self.armed:
       if not s.palm or s.t < self._quiet_until:
         self._still_from, self.progress = None, 0.0

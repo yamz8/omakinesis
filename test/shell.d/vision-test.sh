@@ -4,9 +4,9 @@ set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 PYTHONPATH="$ROOT/default/vision" /usr/bin/python3 - <<'PY'
-import io, random
+import random
 from types import SimpleNamespace as P
-from omarchy_vision.decide import PalmSwipe, Sample, Tilt
+from omarchy_vision.decide import PalmSwipe, Sample, Tilt, Turn
 from omarchy_vision.track import eye_roll
 from omarchy_vision.__main__ import Session, guided, summary
 
@@ -57,23 +57,34 @@ d = PalmSwipe()
 assert [d.feed(Sample(t=i / FPS, palm=True, hand="Left" if i < 20 else "Right", hand_x=.2 if i < 20 else .65)) for i in range(40)] == [None] * 40, "the tracker changing to the other hand is not a swipe"
 assert swipe([(.8, .3), (3, (.3, .7))]) == [], "a slow drift is ignored"
 
+d = PalmSwipe()
+xs = [.7] * 20 + [.6, .45, .3, .2, .2, .2]
+assert [e for i, x in enumerate(xs) if (e := d.feed(Sample(t=i / FPS, palm=i < 20, hand="Left" if i == 21 else "Right", hand_x=x)))] == ["swipe-left"], "one misnamed picture does not cancel a swipe"
+
+# Head turn
+assert play(Turn(), [(1, 0), (1, 35), (1, 0)], "yaw") == ["turn-left"]
+assert play(Turn(), [(1, 0), (1, -35), (1, 0)], "yaw") == ["turn-right"]
+assert play(Turn(), [(1, 0), (.3, 35), (1, 0)], "yaw") == [], "a glance is ignored"
+
 # The eye line in an unmirrored picture: the person's right eye is on the left, and drops when they tilt right.
 assert abs(eye_roll(P(x=.4, y=.5), P(x=.6, y=.5), 640, 480)) < 1e-6
 assert eye_roll(P(x=.4, y=.55), P(x=.6, y=.45), 640, 480) > 15
 
-# The guided test, with a person who follows every head cue and never uses their hand.
-class Out(io.StringIO):
-  roll = 0.0
-  def write(self, text):
-    self.roll = -20.0 if "LEFT" in text else 20.0 if "RIGHT" in text else 0.0
-out = Out()
-def person():
-  t = 0.0
-  while True:
-    yield Sample(t=t, roll=3 + (out.roll if t > 9 else 0))
-    t += 1 / FPS
-r = guided(Session(person(), None, out), count=6, natural=5, rng=random.Random(2))
-assert r["tilt"]["right"] == 6 and r["swipe"]["missed"] == 6 and r["accidents"] == {"seconds": 5, "tilt": 0, "swipe": 0}, r
-assert "6 of 6" in summary(r)
+# The guided test, with a person who tilts and turns when asked, and never shows a hand.
+class Person:
+  kind = side = ""
+  def screen(self, session, kind="", side="", **view):
+    self.kind, self.side = kind, side
+  def samples(self):
+    t = 0.0
+    while True:
+      sign = {"left": -1, "right": 1}.get(self.side, 0)
+      yield Sample(t=t, roll=3 + (22 * sign if self.kind == "tilt" else 0), yaw=-4 - (35 * sign if self.kind == "turn" else 0))
+      t += 1 / FPS
+p = Person()
+r = guided(Session(p.samples(), p.screen), count=4, natural=5, rng=random.Random(2))
+assert r["tilt"]["right"] == r["turn"]["right"] == 4 and r["swipe"]["not_ready"] == 4, r
+assert r["accidents"] == {"tilt": 0, "turn": 0, "swipe": 0}, r
+assert "4 of 4" in summary(r)
 PY
 echo "ok - head tilts and palm swipes fire only when meant"
