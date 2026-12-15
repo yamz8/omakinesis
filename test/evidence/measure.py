@@ -2,8 +2,10 @@
 
 Usage: .venv/bin/python test/evidence/measure.py   (needs testdata/, see testdata/SOURCES.txt)
 """
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import random
@@ -28,6 +30,7 @@ def save(name, rows, **info):
 
 
 def video(path, limit=900, rate=15):
+  cv2.setNumThreads(1)
   cap, m, rows = cv2.VideoCapture(str(path)), Measure(), []
   fps, i, due = cap.get(cv2.CAP_PROP_FPS), 0, 0.0
   while i / fps < limit and cap.grab():
@@ -143,7 +146,14 @@ def swipes(path, cutout, light, fps, seed):
   return rows, plan
 
 
+def swipe_clip(path, cutout, light, fps, n, label):
+  rows, plan = swipes(path, cutout, light, fps, n + 1)
+  save(f"swipes-{label}-{n}", rows, kind="swipes", plan=plan)
+  print("swipes", label, n, "done", flush=True)
+
+
 if __name__ == "__main__":
+  jobs, pool = [], ProcessPoolExecutor(5, mp_context=get_context("spawn"))
   faces = sorted((DATA / "faces").iterdir())
   # "room" is as dark as the fast exposure made a real evening room, "dim" is half of that.
   bright, dark = [("bright-30", 1.0, 30), ("bright-10", 1.0, 10)], [("room-30", .1, 30), ("dim-30", .05, 30)]
@@ -177,9 +187,10 @@ if __name__ == "__main__":
     cutout = load_hand()
     for label, light, fps in LIGHTS["swipes"]:
       for n, path in enumerate(faces[:4]):
-        rows, plan = swipes(path, cutout, light, fps, n + 1)
-        save(f"swipes-{label}-{n}", rows, kind="swipes", plan=plan)
-      print("swipes", label, "done", flush=True)
+        jobs.append(pool.submit(swipe_clip, path, cutout, light, fps, n, label))
   if "videos" in which:
     for path in sorted((DATA / "video").iterdir()):
-      video(path)
+      jobs.append(pool.submit(video, path))
+  for job in jobs:
+    job.result()
+  pool.shutdown()

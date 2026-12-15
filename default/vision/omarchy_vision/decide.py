@@ -12,6 +12,7 @@ class Sample:
   yaw: float | None = None  # degrees away from facing the camera
   palm: bool = False
   hand_x: float | None = None  # 0 at the person's far left, 1 at their far right
+  hand: str = ""  # which hand the tracker sees, Left or Right
 
 
 class Tilt:
@@ -83,7 +84,7 @@ class Tilt:
 class PalmSwipe:
   """An open palm held still arms it; a quick sideways move of the hand then fires."""
 
-  def __init__(self, arm=0.4, distance=0.16, window=0.5, cooldown=0.8, still=0.05, lost=0.35):
+  def __init__(self, arm=0.5, distance=0.2, window=0.5, cooldown=0.8, still=0.05, lost=0.35):
     self.arm, self.distance, self.window = arm, distance, window
     self.cooldown, self.still, self.lost = cooldown, still, lost
     self.armed = False
@@ -91,6 +92,7 @@ class PalmSwipe:
     self._trail: list[tuple[float, float]] = []
     self._still_from: tuple[float, float] | None = None
     self._seen = None
+    self._hand = ""
     self._quiet_until = -1.0
 
   def _reset(self):
@@ -102,6 +104,10 @@ class PalmSwipe:
         self._reset()
       return None
     self._seen = s.t
+    if s.hand != self._hand:
+      # The tracker changed to the other hand. The distance between two hands is not a movement.
+      self._hand = s.hand
+      self._reset()
     if not self.armed:
       if not s.palm or s.t < self._quiet_until:
         self._still_from, self.progress = None, 0.0

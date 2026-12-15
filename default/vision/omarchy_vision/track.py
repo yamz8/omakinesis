@@ -82,6 +82,7 @@ class Measure:
       r = self.hand.recognize_for_video(image, ms)
       if r.hand_landmarks:
         s.hand_x = 1 - r.hand_landmarks[0][9].x  # middle knuckle, mirrored to the person's side
+        s.hand = r.handedness[0][0].category_name
         s.palm = bool(r.gestures) and r.gestures[0][0].category_name == "Open_Palm"
     return s
 

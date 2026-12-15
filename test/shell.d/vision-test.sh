@@ -53,6 +53,8 @@ assert swipe([(.8, .6), (.3, (.6, .25)), (.3, .25)]) == ["swipe-left"]
 assert swipe([(.8, .4), (.3, (.4, .75)), (.3, (.75, .4)), (.2, .4)]) == ["swipe-right"], "moving back is not a swipe"
 assert swipe([(.3, (.2, .8)), (.3, (.8, .2))]) == [], "waving without holding still first is ignored"
 assert swipe([(.8, .4), (.3, (.4, .75))], palm=False) == [], "only an open palm arms it"
+d = PalmSwipe()
+assert [d.feed(Sample(t=i / FPS, palm=True, hand="Left" if i < 20 else "Right", hand_x=.2 if i < 20 else .65)) for i in range(40)] == [None] * 40, "the tracker changing to the other hand is not a swipe"
 assert swipe([(.8, .3), (3, (.3, .7))]) == [], "a slow drift is ignored"
 
 # The eye line in an unmirrored picture: the person's right eye is on the left, and drops when they tilt right.
