@@ -1,8 +1,8 @@
 {
-  "off": "Head tilt is off. Click to turn it on",
-  "starting": "Head tilt: sit upright for a moment",
-  "watching": "The camera is watching for a head tilt. Click to turn it off",
-  "away": "Head tilt: no face in view. Click to turn it off",
-  "dark": "Head tilt: the picture is black. Open the lid or turn on a light",
-  "paused": "Head tilt: paused while the screen is locked"
+  "off": "Camera control is off. Click to turn it on, right-click to switch grabbing windows on or off",
+  "starting": "Camera control: sit upright for a moment",
+  "watching": "The camera is watching. Click to turn it off, right-click to switch grabbing windows on or off",
+  "away": "Camera control: no face in view. Click to turn it off",
+  "dark": "Camera control: the picture is black. Open the lid or turn on a light",
+  "paused": "Camera control: paused while the screen is locked"
 }

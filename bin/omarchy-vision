@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# omarchy:summary=Switch workspaces by tilting your head, seen by the laptop camera
-# omarchy:args=<on|off|toggle|status|watch|test>
+# omarchy:summary=Switch workspaces with a head tilt and carry windows by hand, seen by the laptop camera
+# omarchy:args=<on|off|toggle|status|tilt|grab|watch|test>
 
 set -euo pipefail
 
@@ -14,10 +14,14 @@ usage() {
   cat <<EOF
 Usage: omarchy-vision <command>
 
-  on        Turn the camera on and switch workspaces with a head tilt
+  on        Turn the camera on
   off       Turn it off and release the camera
   toggle    Turn it on or off
-  status    Show whether it is on, and how often it switched
+  status    Show whether it is on, and how often it was used
+  tilt <on|off|toggle>
+            Tilt your head to switch workspaces
+  grab <on|off|toggle>
+            Hold up an open palm, close it to pick up the active window, move, open it to put it down
   watch <tilt|turn|swipe>
             Practice in a camera window; nothing is switched
   test      Compare the three movements, about four minutes
@@ -34,24 +38,42 @@ phase() {
   jq -r '.phase' "$STATE" 2>/dev/null || echo off
 }
 
+write_settings() {
+  if [[ ! -e $CONFIG ]]; then
+    printf '{\n  "tilt": true,\n  "grab": false,\n  "angle": 16,\n  "hold": 0.8,\n  "reverse": false\n}\n' >"$CONFIG"
+  fi
+}
+
+enabled() {
+  local default=false
+  if [[ $1 == "tilt" ]]; then
+    default=true
+  fi
+  jq -e --arg name "$1" --argjson default "$default" 'if has($name) then .[$name] else $default end' "$CONFIG" >/dev/null
+}
+
 refresh_shell() {
   omarchy-shell -q yamz8.vision refresh >/dev/null 2>&1 || true
 }
 
 turn_on() {
   if active; then
-    echo "Head tilt is already on."
+    echo "Camera control is already on."
     return
   fi
-  if [[ ! -e $CONFIG ]]; then
-    printf '{\n  "angle": 16,\n  "hold": 0.8,\n  "reverse": false\n}\n' >"$CONFIG"
-  fi
+  write_settings
   # A unit of its own: one at a time, it outlives this terminal, and cleaning up happens even if it is killed.
-  systemd-run --user --quiet --collect --unit="$UNIT" --description="Head tilt" \
+  systemd-run --user --quiet --collect --unit="$UNIT" --description="Camera control" \
     --property=TimeoutStopSec=5 --property=Nice=5 \
     --property=ExecStopPost="$ROOT/bin/omarchy-vision clean" \
     "$ROOT/bin/omarchy-vision" run
-  echo "Head tilt is on. Sit upright for a moment, then tilt and hold until the ring is full."
+  echo "Camera control is on."
+  if enabled tilt; then
+    echo "Tilt: sit upright for a moment, then tilt and hold until the ring is full."
+  fi
+  if enabled grab; then
+    echo "Grab: hold up an open palm, close your hand, move the window, open your hand."
+  fi
   sleep 1
   refresh_shell
 }
@@ -61,24 +83,53 @@ turn_off() {
     systemctl --user stop "$UNIT"
   fi
   refresh_shell
-  echo "Head tilt is off."
+  echo "Camera control is off."
+}
+
+set_option() {
+  local name=$1 value=${2:-toggle} new
+  write_settings
+  case $value in
+    on) value=true ;;
+    off) value=false ;;
+    toggle) if enabled "$name"; then value=false; else value=true; fi ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+  new=$(jq --arg name "$name" --argjson value "$value" '.[$name] = $value' "$CONFIG")
+  if jq -e '.tilt == false and .grab != true' <<<"$new" >/dev/null; then
+    echo "One of tilt and grab has to stay on. To stop both: omarchy-vision off" >&2
+    exit 1
+  fi
+  # Written through, since the file may be a link into someone's dotfiles.
+  printf '%s\n' "$new" >"$CONFIG"
+  echo "$name is $(if [[ $value == "true" ]]; then echo on; else echo off; fi)."
+  if active; then
+    systemctl --user stop "$UNIT"
+    turn_on
+  else
+    refresh_shell
+  fi
 }
 
 case ${1:-} in
   on) turn_on ;;
   off) turn_off ;;
   toggle) if active; then turn_off; else turn_on; fi ;;
+  tilt | grab) set_option "$@" ;;
   status)
     if active; then
-      echo "Head tilt is on ($(phase))"
-      jq -r '"Switched \(.switches) times, \(.cancelled // 0) tilts not held to the end"' "$STATE"
+      echo "Camera control is on ($(phase))"
+      jq -r '"Switched \(.switches) times, \(.cancelled // 0) tilts not held to the end, carried \(.grabs // 0) windows"' "$STATE"
     else
-      echo "Head tilt is off"
+      echo "Camera control is off"
     fi
     ;;
   run | clean | watch | test)
     if [[ $1 == watch || $1 == test ]] && active; then
-      echo "Head tilt is using the camera. Run omarchy-vision off first." >&2
+      echo "Camera control is using the camera. Run omarchy-vision off first." >&2
       exit 1
     fi
     PYTHONPATH="$ROOT/default/vision" exec "$ROOT/.venv/bin/python" -m omarchy_vision "$@"

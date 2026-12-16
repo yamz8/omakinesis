@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "yamz8.vision",
-  "name": "Head Tilt",
+  "name": "Vision",
   "version": "1.0.0",
   "author": "yamz8",
-  "description": "Shows when the camera watches for a head tilt, and how far a tilt has to go before it switches workspace.",
+  "description": "Shows when the camera watches, and how far a head tilt or an open palm has to go before it counts.",
   "kinds": [
     "service",
     "bar-widget"
@@ -14,8 +14,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Head Tilt",
-    "description": "Turn head tilt on or off, and see when the camera is watching",
+    "displayName": "Vision",
+    "description": "Turn camera control on or off, and see when the camera is watching",
     "category": "Status",
     "allowMultiple": false,
     "defaultSection": "right"

@@ -27,6 +27,8 @@ BarWidget {
     text: root.icons[root.phase] || root.icons.off
     dimmed: root.phase === "off"
     tooltipText: strings.t(root.phase in root.icons ? root.phase : "off")
-    onPressed: if (root.bar) root.bar.run("omarchy-vision toggle")
+    onPressed: button => {
+      if (root.bar) root.bar.run(button === Qt.RightButton ? "omarchy-vision grab toggle" : "omarchy-vision toggle")
+    }
   }
 }

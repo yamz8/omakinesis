@@ -15,6 +15,9 @@ class Sample:
   light: float | None = None  # how bright the picture is, 0 to 255
   hand_y: float | None = None  # 0 at the top, in the same unit as hand_x
   hand: str = ""  # which hand the tracker sees, Left or Right
+  pose: str = ""  # the recognizer's name for it, such as Open_Palm or Closed_Fist
+  pinch: float | None = None  # thumb tip to index tip, in palm lengths
+  reach: float | None = None  # how far the fingertips are from the wrist, in palm lengths: about 1 in a fist, 2 when open
 
 
 class Tilt:
@@ -218,3 +221,112 @@ class PalmSwipe:
     if s.t - self._still_at > self.fresh:
       self._reset()
     return None
+
+
+class Steady:
+  """Calms a trembling value without lagging behind a fast one (a One Euro filter)."""
+
+  def __init__(self, calm=1.5, quick=8.0):
+    self.calm, self.quick = calm, quick
+    self.value = self._t = None
+    self._speed = 0.0
+
+  def feed(self, t, x) -> float:
+    if self.value is None:
+      self.value, self._t = x, t
+      return x
+    dt = max(1e-3, t - self._t)
+    share = lambda cutoff: 1 / (1 + 1 / (2 * math.pi * cutoff * dt))
+    self._speed += ((x - self.value) / dt - self._speed) * share(1.0)
+    self.value += (x - self.value) * share(self.calm + self.quick * abs(self._speed))
+    self._t = t
+    return self.value
+
+
+class Grab:
+  """An open palm held still arms it, closing the hand grabs, and opening it or taking it away drops.
+
+  On photos of people the fingertips are under 1.0 palm lengths from the wrist in a fist, and over 1.4 in an open
+  hand. A pinch was measured too, and overlaps with both.
+  """
+
+  def __init__(self, arm=0.4, still=0.05, fresh=0.6, closed=1.05, opened=1.35, sure=0.1, lost=0.8, speed=6.0,
+               cooldown=0.5):
+    self.arm, self.still, self.fresh, self.closed, self.opened = arm, still, fresh, closed, opened
+    self.sure, self.lost, self.speed, self.cooldown = sure, lost, speed, cooldown
+    self._quiet_until = -1.0
+    self.reset()
+
+  def reset(self):
+    self.armed = self.holding = False
+    self.progress = 0.0
+    self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in picture widths
+    self._at = self._seen = self._still_from = self._palm = self._turning = self._start = None
+    self._jumped = False
+
+  @property
+  def engaged(self) -> bool:
+    return self.armed or self.holding
+
+  @property
+  def interested(self) -> bool:
+    return self.engaged or self._still_from is not None
+
+  def _same_hand(self, s) -> bool:
+    """Another hand shows as an impossible speed. Its name is no help: a fist is often taken for the other hand."""
+    if self._at is None:
+      return True
+    far = math.dist(self._at, (s.hand_x, s.hand_y or 0.0))
+    self._jumped = far > 0.15 and (self._jumped or far / max(1e-3, s.t - self._seen) > self.speed)
+    return not self._jumped
+
+  def _lasted(self, t, seen) -> bool:
+    """True once `seen` has been true for long enough to be sure."""
+    if not seen:
+      self._turning = None
+      return False
+    self._turning = t if self._turning is None else self._turning
+    return t - self._turning >= self.sure
+
+  def feed(self, s: Sample) -> str | None:
+    if s.hand_x is None or s.reach is None or not self._same_hand(s):
+      if self._seen is not None and s.t - self._seen > (self.lost if self.holding else self.fresh):
+        return self._end(s.t)
+      return None
+    here = self._at = (s.hand_x, s.hand_y or 0.0)
+    self._seen = s.t
+    if self.holding:
+      if self._lasted(s.t, s.palm or s.reach > self.opened):
+        return self._end(s.t)
+      # An opening hand shifts a little, and that must not nudge the window.
+      if s.reach < (self.closed + self.opened) / 2:
+        self.move = tuple(f.feed(s.t, x) - a for f, x, a in zip(self._filters, here, self._start))
+      return None
+    if self.armed:
+      if s.palm:
+        self._palm = s.t
+      if self._lasted(s.t, s.pose == "Closed_Fist" or s.reach < self.closed):
+        self.holding, self._turning, self._start = True, None, here
+        self._filters = (Steady(), Steady())
+        for f, x in zip(self._filters, here):
+          f.feed(s.t, x)
+        return "grab"
+      if s.t - self._palm > self.fresh:
+        self.reset()
+      return None
+    if not s.palm or s.t < self._quiet_until:
+      self._still_from, self.progress = None, 0.0
+      return None
+    if self._still_from is None or math.dist(here, self._still_from[1]) > self.still:
+      self._still_from = (s.t, here)
+    self.progress = min(1.0, (s.t - self._still_from[0]) / self.arm)
+    if self.progress >= 1.0:
+      self.armed, self._palm = True, s.t
+    return None
+
+  def _end(self, t) -> str | None:
+    held = self.holding
+    self.reset()
+    if held:
+      self._quiet_until = t + self.cooldown
+    return "drop" if held else None

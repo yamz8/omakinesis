@@ -7,7 +7,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Follows what omarchy-vision writes about itself, and draws the ring that fills while a tilt is held.
+// Follows what omarchy-vision writes about itself, and draws the ring that fills while a tilt or an open palm is held.
 Item {
   id: root
 
@@ -20,6 +20,13 @@ Item {
   property real progress: 0
   property bool done: false
   readonly property bool tilting: side !== "" || done
+  property string hand: ""  // palm, ready or holding
+  property real palm: 0
+  readonly property bool showing: tilting || hand !== ""
+  // The disc fades out after the hand is gone, so it keeps showing what it showed last.
+  property string shownHand: ""
+  onHandChanged: if (hand !== "") shownHand = hand
+  onTiltingChanged: if (tilting && hand === "") shownHand = ""
 
   function apply(json) {
     var next
@@ -34,6 +41,8 @@ Item {
       progress = Number(next.progress) || 0
     }
     side = nextSide
+    palm = Number(next.palm) || 0
+    hand = ["palm", "ready", "holding"].indexOf(next.hand) >= 0 ? next.hand : ""
   }
   property string shownSide: "right"
 
@@ -46,19 +55,19 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: root.apply(text())
-    onLoadFailed: { root.phase = "off"; root.side = "" }
+    onLoadFailed: { root.phase = "off"; root.side = ""; root.hand = "" }
   }
 
   IpcHandler {
     target: "yamz8.vision"
     // The file does not exist until the first start after login, and a missing file can't be watched.
     function refresh(): string { file.reload(); return "ok" }
-    function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, shown: root.tilting }) }
+    function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, shown: root.showing }) }
   }
 
   OverlayWindow {
     id: panel
-    shown: root.tilting
+    shown: root.showing
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omarchy-vision"
     mask: Region {}
@@ -90,15 +99,15 @@ Item {
           fillColor: "transparent"
           capStyle: ShapePath.RoundCap
           // Fills the way the head leans.
-          PathAngleArc { centerX: disc.width / 2; centerY: disc.height / 2; radiusX: disc.width / 2 - disc.line; radiusY: radiusX; startAngle: -90; sweepAngle: (root.shownSide === "left" ? -360 : 360) * root.progress }
+          PathAngleArc { centerX: disc.width / 2; centerY: disc.height / 2; radiusX: disc.width / 2 - disc.line; radiusY: radiusX; startAngle: -90; sweepAngle: root.shownHand === "palm" ? 360 * root.palm : root.shownHand !== "" ? 360 : (root.shownSide === "left" ? -360 : 360) * root.progress }
         }
       }
 
       Text {
         textFormat: Text.PlainText
         anchors.centerIn: parent
-        text: root.shownSide === "left" ? "󰁍" : "󰁔"
-        color: root.done ? Commons.Color.accent : Commons.Color.popups.text
+        text: root.shownHand === "holding" ? "󰆾" : root.shownHand !== "" ? "\uf256" : root.shownSide === "left" ? "󰁍" : "󰁔"
+        color: root.done || root.shownHand === "ready" || root.shownHand === "holding" ? Commons.Color.accent : Commons.Color.popups.text
         font.family: Style.font.family
         font.pixelSize: Style.font.displayLarge
       }

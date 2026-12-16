@@ -1,4 +1,4 @@
-"""Switch workspaces with a head tilt. Runs in the background from `omarchy-vision on` until `off`."""
+"""Switch workspaces with a head tilt and carry windows by hand. Runs in the background from `omarchy-vision on` until `off`."""
 
 import json
 import os
@@ -8,10 +8,11 @@ import statistics
 import subprocess
 import time
 
-from .decide import Tilt
+from .carry import Carry
+from .decide import Grab, Sample, Tilt
 from .track import SLOW, Camera, restore_controls, runtime_folder
 
-DEFAULTS = {"angle": 16, "hold": 0.8, "reverse": False, "camera": "/dev/video0"}
+DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "/dev/video0"}
 LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
 
 
@@ -30,8 +31,11 @@ def settings() -> dict:
   for name, (low, high) in LIMITS.items():
     if type(values[name]) not in (int, float) or not low <= values[name] <= high:
       raise RuntimeError(f"{name} in {path} must be a number from {low} to {high}.")
-  if type(values["reverse"]) is not bool:
-    raise RuntimeError(f"reverse in {path} must be true or false.")
+  for name in ("tilt", "grab", "reverse"):
+    if type(values[name]) is not bool:
+      raise RuntimeError(f"{name} in {path} must be true or false.")
+  if not values["tilt"] and not values["grab"]:
+    raise RuntimeError("Head tilt and grab are both switched off.")
   return values
 
 
@@ -76,19 +80,22 @@ class Live:
   CALM = 1.5      # seconds of a still head that set the center
   RETRY = 300.0   # seconds between attempts to speed up a camera that became slow
 
-  def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep):
+  def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep, carry=Carry):
     self.options, self.desktop, self.state = options, desktop, state
     self.camera, self.clock, self.sleep = camera, clock, sleep
     self.tilt = None
+    self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
     self.still = []
     self.count = self.skipped = 0
     self.seen = 0.0
-    self.switches = self.cancelled = 0
+    self.switches = self.cancelled = self.grabs = 0
 
   def skip(self) -> bool:
     """A still head needs 10 pictures a second, a moving one all of them, and an empty chair 3."""
     self.count += 1
-    if self.clock() - self.seen > self.ALONE:
+    if self.grab and self.grab.interested:
+      every = 1
+    elif self.clock() - self.seen > self.ALONE:
       every = 10
     elif self.tilt and self.tilt.value is not None and abs(self.tilt.value) >= self.tilt.release:
       every = 1
@@ -113,9 +120,35 @@ class Live:
       self.tilt = Tilt(angle=self.options["angle"], hold=self.options["hold"])
       self.tilt.center(statistics.median(rolls), statistics.median(yaws))
 
+  def hand(self, s):
+    """An open palm, a closed hand that carries the active window, and an open hand that lets go."""
+    event = self.grab.feed(s)
+    if event == "grab" and not self.desktop.locked() and self.carry.lift():
+      self.grabs += 1
+      print("grab", flush=True)
+    elif event == "drop":
+      self.let_go()
+    elif self.carry.held and not self.carry.move(*self.grab.move):
+      self.let_go()  # the window was closed meanwhile
+    hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
+    self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, grabs=self.grabs)
+
+  def let_go(self):
+    if self.carry and self.carry.held:
+      self.carry.drop()
+      print("drop", flush=True)
+
   def feed(self, s):
-    if s.roll is not None:
+    if s.roll is not None or s.hand_x is not None:
       self.seen = s.t
+    if self.grab:
+      self.hand(s)
+      if self.grab.engaged:
+        # Reaching out moves the head too, and a hand can hide the face.
+        s = Sample(t=s.t, light=s.light)
+    if not self.options["tilt"]:
+      self.state.show(phase=self.missing(s) or "watching")
+      return
     if self.tilt is None:
       self.find_center(s)
       self.state.show(phase="watching" if self.tilt else self.missing(s) or "starting", side="", progress=0)
@@ -142,12 +175,25 @@ class Live:
     """One stretch with the camera on. Returns when the screen locks or the camera has to be opened again."""
     self.tilt, self.still, self.seen = None, [], self.clock()
     self.state.show(phase="starting", side="", progress=0)
-    with self.camera(self.options["camera"], hand=False) as camera:
+    try:
+      self.look()
+    finally:
+      if self.grab:
+        self.let_go()
+        self.grab.reset()
+        self.state.show(hand="", palm=0)
+
+  def look(self):
+    with self.camera(self.options["camera"], hand=bool(self.grab)) as camera:
       checked = opened = self.clock()
       pictures = camera.pictures
       slow = 0
       for s in camera.samples(self.skip):
         self.feed(s)
+        if self.grab:
+          # Both in every picture would make a carried window follow only 15 times a second.
+          camera.face = not self.grab.engaged
+          camera.hand = self.grab.interested or not camera.hand
         now = self.clock()
         if now - checked < self.CHECK:
           continue
@@ -159,7 +205,8 @@ class Live:
 
   def run(self):
     began = self.clock()
-    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0)
+    self.let_go()  # left behind when an earlier run was killed
+    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0)
     try:
       while True:
         if self.desktop.locked():
@@ -169,7 +216,7 @@ class Live:
           self.watch()
     finally:
       minutes = (self.clock() - began) / 60
-      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end", flush=True)
+      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried", flush=True)
 
 
 def run() -> int:
@@ -181,16 +228,20 @@ def run() -> int:
     return 0
   except (RuntimeError, OSError) as error:
     print(error, flush=True)
-    subprocess.run(["omarchy-notification-send", "Head tilt stopped", str(error)])
+    subprocess.run(["omarchy-notification-send", "Camera control stopped", str(error)])
     return 1
   finally:
-    state.show(phase="off", side="", progress=0)
+    state.show(phase="off", side="", progress=0, hand="", palm=0)
 
 
 def clean() -> int:
   """After the background program ended in any way, even killed: the camera as it was, and the bar says off."""
   restore_controls(settings_device())
-  State().show(phase="off", side="", progress=0)
+  try:
+    Carry(Hyprland()).drop()
+  except (OSError, KeyError, ValueError) as error:
+    print(error, flush=True)
+  State().show(phase="off", side="", progress=0, hand="", palm=0)
   return 0
 
 

@@ -24,6 +24,14 @@ def matrix_yaw(m) -> float:
   return math.degrees(math.atan2(m[0][2], m[2][2]))
 
 
+def hand_shape(points) -> tuple[float, float]:
+  """How closed a hand is, from its landmarks in space, so that turning the hand changes little."""
+  def far(a, b):
+    return math.dist((points[a].x, points[a].y, points[a].z), (points[b].x, points[b].y, points[b].z))
+  palm = far(0, 9) or 1e-6
+  return far(4, 8) / palm, sum(far(0, tip) for tip in (8, 12, 16, 20)) / 4 / palm
+
+
 # In a dim room the webcam lengthens its exposure and drops to 5 or 10 pictures a second, too slow to follow a
 # movement. A short exposure at full gain keeps 30, and the dark picture is brightened before it is measured.
 SLOW = 20
@@ -78,7 +86,7 @@ class Measure:
     table = (np.clip(np.arange(766) / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
     return table[total]
 
-  def sample(self, frame, t, dim=False) -> Sample:
+  def sample(self, frame, t, dim=False, face=True, hand=True) -> Sample:
     light = float(frame[::8, ::8].mean())
     if dim:
       frame = self.brighten(frame, light)
@@ -86,21 +94,23 @@ class Measure:
     image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB))
     s = Sample(t=t, light=light)
     self.picture, self.eyes, self.palm_at = frame, None, None
-    if self.face:
+    if self.face and face:
       r = self.face.detect_for_video(image, ms)
       if r.face_landmarks:
         points = r.face_landmarks[0]
         s.roll = eye_roll(points[RIGHT_EYE], points[LEFT_EYE], frame.shape[1], frame.shape[0])
         s.yaw = matrix_yaw(r.facial_transformation_matrixes[0])
         self.eyes = [(1 - points[i].x, points[i].y) for i in (LEFT_EYE, RIGHT_EYE)]
-    if self.hand:
+    if self.hand and hand:
       r = self.hand.recognize_for_video(image, ms)
       if r.hand_landmarks:
         s.hand_x = 1 - r.hand_landmarks[0][9].x  # middle knuckle, mirrored to the person's side
         self.palm_at = (s.hand_x, r.hand_landmarks[0][9].y)
         s.hand_y = self.palm_at[1] * frame.shape[0] / frame.shape[1]
         s.hand = r.handedness[0][0].category_name
-        s.palm = bool(r.gestures) and r.gestures[0][0].category_name == "Open_Palm"
+        s.pose = r.gestures[0][0].category_name if r.gestures else ""
+        s.palm = s.pose == "Open_Palm"
+        s.pinch, s.reach = hand_shape(r.hand_world_landmarks[0])
     return s
 
   def close(self):
@@ -133,6 +143,7 @@ class Camera:
     self.stderr = os.dup(2)
     self.cap, self.measure, self.device, self.dim = None, None, device, False
     self.pictures = 0
+    self.face = self.hand = True  # what to look for in the next picture; each costs about 30 ms
     try:
       quiet = os.open(os.devnull, os.O_WRONLY)
       os.dup2(quiet, 2)
@@ -197,7 +208,7 @@ class Camera:
       if ok:
         self.pictures += 1
         misses, now = 0, time.monotonic()
-        s = self.measure.sample(frame, now, self.dim)
+        s = self.measure.sample(frame, now, self.dim, self.face, self.hand)
         if self.dim:
           # Someone turned on a light.
           bright_since = (bright_since or now) if s.light > BRIGHT else None

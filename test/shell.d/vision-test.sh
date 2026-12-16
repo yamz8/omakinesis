@@ -163,7 +163,7 @@ class Capture:
     if room.get("broken"): raise OSError("camera unplugged")
 class Measure:
   def __init__(self, *_): pass
-  def sample(self, frame, t, dim): return Sample(t=t, light=float(frame.mean()))
+  def sample(self, frame, t, dim, face, hand): return Sample(t=t, light=float(frame.mean()))
   def close(self): calls.append("models closed")
 sys.modules["cv2"] = types.SimpleNamespace(VideoCapture=Capture, CAP_V4L2=0, CAP_PROP_FOURCC=0, CAP_PROP_FRAME_WIDTH=0, CAP_PROP_FRAME_HEIGHT=0, VideoWriter_fourcc=lambda *_: 0)
 def put(device, values):
@@ -255,6 +255,129 @@ sit([(8, None)], Desktop())
 assert seen_phase == "away", "an empty chair is shown as such"
 assert len(sit([(3, 3), (30, 3)])[1].measured) < 340, "a still head is measured 10 times a second"
 assert json.loads(live.State().path.read_text())["phase"] == "watching"
+
+# Grab: an open palm, a closed hand, a move, an open hand.
+from omarchy_vision.decide import Grab
+OPEN, FIST = dict(palm=True, pose="Open_Palm", reach=1.75), dict(pose="Closed_Fist", reach=.8)
+HALF = dict(reach=1.2)
+def gesture(*rows, d=None):
+  """rows: (seconds, shape or None, x or (from, to)[, y])"""
+  d, t, out = d or Grab(), 0.0, []
+  for seconds, shape, x, *y in rows:
+    n = round(seconds * 30)
+    for i in range(n):
+      at = x[0] + (x[1] - x[0]) * i / n if isinstance(x, tuple) else x
+      e = d.feed(Sample(t=t) if shape is None else Sample(t=t, hand_x=at, hand_y=y[0] if y else .4, **shape))
+      out += [e] if e else []
+      t += 1 / 30
+  return out, d
+assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.3, OPEN, .5))[0] == ["grab", "drop"]
+_, d = gesture((.6, OPEN, .5), (.3, FIST, .5), (.3, FIST, (.5, .7)), (.4, FIST, .7))
+assert abs(d.move[0] - .2) < .01 and abs(d.move[1]) < .01, "the window goes as far as the hand"
+assert gesture((1, FIST, .5), (.5, OPEN, (.3, .7)), (1, FIST, .7))[0] == [], "a fist without a palm held still before it is nothing"
+assert gesture((.2, OPEN, .5), (1, FIST, .5))[0] == [], "a palm shown for a moment does not arm it"
+assert gesture((.6, OPEN, .5), (1, HALF, .5), (1, FIST, .5))[0] == [], "the palm has to close soon"
+assert gesture((.6, OPEN, .5), (.05, FIST, .5), (.5, OPEN, .5))[0] == [], "a fist misread for a moment is not a grab"
+assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.05, OPEN, .5), (.5, FIST, .5))[0] == ["grab"], "an open hand misread for a moment does not drop"
+assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.5, None, 0), (.5, FIST, .5))[0] == ["grab"], "losing the hand for a moment does not drop"
+assert gesture((.6, OPEN, .5), (.5, FIST, .5), (1.2, None, 0))[0] == ["grab", "drop"], "a hand that went away drops"
+events, d = gesture((.6, OPEN, .3), (.4, FIST, .3), (.3, FIST, .9))
+assert events == ["grab"] and abs(d.move[0]) < .01, "another hand does not pull the window"
+assert gesture((.6, OPEN, .3), (.4, FIST, .3), (1.2, FIST, .9))[0] == ["grab", "drop"], "and the window is let go"
+_, d = gesture((.6, OPEN, .5), (.4, FIST, .5), (.3, HALF | dict(reach=1.3), .56))
+assert abs(d.move[0]) < .01, "an opening hand does not nudge the window"
+rng = random.Random(4); d = Grab(); gesture((.6, OPEN, .5), (.2, FIST, .5), d=d); shaky = []
+for i in range(90):
+  d.feed(Sample(t=.8 + i / 30, hand_x=.5 + rng.gauss(0, .003), hand_y=.4, **FIST)); shaky.append(d.move[0])
+assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .003, "a hand held still gives a still window"
+
+# Carrying, with a pretend Hyprland that tiles what is put down.
+from omarchy_vision.carry import Carry
+class Hypr:
+  def __init__(self, **window):
+    self.window = dict(address="0xa", at=[600, 30], size=[600, 640], floating=False, fullscreen=0, pinned=False, grouped=[], workspace=dict(id=1), monitor=0) | window
+    self.other = dict(self.window, address="0xb", at=[0, 30], size=[1200, 640], floating=False)
+    self.said, self.here = [], 1
+  def ask(self, command):
+    if command.startswith("j/"):
+      return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here), "j/clients": [self.window, self.other],
+        "j/monitors": [dict(id=0, x=0, y=0, width=1920, height=1080, scale=1.6, transform=0, reserved=[0, 26, 0, 0])]}[command])
+    self.said.append(command.removeprefix("dispatch hl.dsp."))
+    return "ok"
+def carry(right, down, **window):
+  h = Hypr(**window); c = Carry(h)
+  if c.lift():
+    c.move(right, down)
+    c.drop()
+  assert not c.path.exists()
+  return h.said
+said = carry(-.3, 0)
+assert 'layout("preselect l")' in said and said[-1] == 'window.float({ window = "address:0xa", action = "off" })', said
+assert 'layout("preselect r")' in carry(.05, 0) and 'layout("preselect u")' in carry(-.1, -.2) and 'layout("preselect d")' in carry(-.1, .2)
+assert not any("layout" in x or '"off"' in x for x in carry(-.3, 0, floating=True)), "a floating window stays floating"
+for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc"]), dict(workspace=dict(id=-98))):
+  assert carry(.1, 0, **skipped) == [], skipped
+h = Hypr(); c = Carry(h); c.lift(); h.here = 2; c.drop()
+assert not any("cursor" in x or "layout" in x for x in h.said) and '"off"' in h.said[-1], "on another workspace it only goes back"
+Carry(h).lift(); h.said.clear(); Carry(h).drop()
+assert '"off"' in h.said[-1], "a killed run's window is put down by the next"
+
+# Grab in the live loop, next to the tilt.
+class Hand(Sitter):
+  """segments: (seconds, roll, shape or None, x)"""
+  face = hand = True
+  looked = []
+  def samples(self, skip):
+    while self.segments:
+      seconds, roll, shape, x = self.segments.pop(0)
+      n = round(seconds * 30)
+      for i in range(n):
+        now[0] += 1 / 30
+        self.pictures += 1
+        at = x[0] + (x[1] - x[0]) * i / n if isinstance(x, tuple) else x
+        if not skip():
+          self.looked.append((self.face, self.hand))
+          yield Sample(t=now[0], roll=roll if self.face else None, yaw=0, light=50, **({} if shape is None or not self.hand else dict(hand_x=at, hand_y=.4, **shape)))
+    raise KeyboardInterrupt
+class Arms:
+  def __init__(self, *_): self.held, self.did = None, []
+  def lift(self): self.held = True; self.did.append("lift"); return True
+  def move(self, *by):
+    self.last = by
+    if now[0] - l0[0].seen > 5: seen_away.append(now[0])
+    return True
+  def drop(self): self.held = None; self.did.append("drop")
+seen_away, l0 = [], [None]
+def reach(segments, desktop=None, **options):
+  now[0] = 100.0
+  desktop = desktop or Desktop()
+  def sleep(seconds):
+    now[0] += seconds
+    if now[0] > 200: raise KeyboardInterrupt
+  l = live.Live(live.DEFAULTS | dict(grab=True) | options, desktop, live.State(), camera=Hand(segments), clock=lambda: now[0], sleep=sleep, carry=Arms)
+  l0[0] = l
+  try: l.run()
+  except KeyboardInterrupt: pass
+  return l, desktop.steps
+grabbing = lambda roll=3: [(4, 3, None, 0), (1, 3, OPEN, .5), (.5, roll, FIST, .5), (.3, roll, FIST, (.5, .7)), (1, roll, FIST, .7), (.5, 3, OPEN, .7), (1, 3, None, 0)]
+l, steps = reach(grabbing())
+assert l.carry.did == ["lift", "drop"] and abs(l.carry.last[0] - .2) < .02 and steps == [], (l.carry.did, steps)
+assert (True, False) in Hand.looked and (False, True) in Hand.looked, "each model rests when it is not needed"
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (12, 3, FIST, .5), (.5, 3, OPEN, .5)])
+assert l.carry.did == ["lift", "drop"] and seen_away == [], "carrying for long does not look like an empty chair"
+l, steps = reach(grabbing(25))
+assert l.carry.did == ["lift", "drop"] and steps == [], "leaning while carrying is not a tilt"
+assert reach([(4, 3, None, 0), (1.2, 23, None, 0), (1, 3, None, 0)])[1] == ["+1"], "the tilt still works next to it"
+assert reach([(4, 3, None, 0), (1.2, 23, None, 0), (1, 3, None, 0)], tilt=False)[1] == [], "and can be switched off"
+l, _ = reach(grabbing(), tilt=False)
+assert l.carry.did == ["lift", "drop"]
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (20, 3, FIST, .5)], Desktop(lambda: now[0] > 107))
+assert l.carry.did == ["lift", "drop"], "locking the screen lets go"
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (1, 3, FIST, .5)])
+assert l.carry.did == ["lift", "drop"] and l.state.now["hand"] == "", "switching it off lets go"
+l, _ = reach(grabbing(), grab=False)
+assert l.carry is None, "off unless asked for"
+
 state.update(auto_exposure="1", gain="8")
 track.saved_controls("/dev/video0").write_text(json.dumps(OWN))
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
@@ -262,7 +385,7 @@ live.clean()
 assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "off", "a killed run still ends with the camera as it was and the bar off"
 live.settings_path().parent.mkdir(); live.settings_path().write_text('{"hold": 1}')
 assert live.settings()["hold"] == 1 and live.settings()["angle"] == 16
-for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}'):
+for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"grab": "yes"}', '{"tilt": false}'):
   live.settings_path().write_text(bad)
   try: live.settings()
   except RuntimeError: continue
