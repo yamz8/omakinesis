@@ -24,6 +24,28 @@ Settings are in `~/.config/omarchy/omakinesis.json` and are read when it starts:
 - `hold`: how long to hold it, in seconds (0.8)
 - `reverse`: swap left and right (false)
 
+## Status
+
+Early. It has been used by one person on one Omarchy laptop, so expect rough edges. There is no setup command yet, so the camera software is put in place by hand.
+
+## Setup
+
+Needs Omarchy with its shell, Python 3 and `v4l2-ctl` (package `v4l-utils`).
+
+```
+git clone https://github.com/yamz8/omakinesis ~/omakinesis
+cd ~/omakinesis
+python3 -m venv .venv
+.venv/bin/pip install mediapipe opencv-contrib-python
+mkdir models
+curl -Lo models/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+curl -Lo models/gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
+ln -s ~/omakinesis/bin/omakinesis ~/.local/bin/omakinesis
+ln -s ~/omakinesis ~/.config/omarchy/plugins/yamz8.omakinesis
+omarchy plugin enable yamz8.omakinesis
+omakinesis check
+```
+
 ## What is outside this folder
 
 - `~/.local/bin/omakinesis` and `~/.config/omarchy/plugins/yamz8.omakinesis`, both links to here
