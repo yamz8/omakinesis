@@ -18,6 +18,7 @@ class Sample:
   pose: str = ""  # the recognizer's name for it, such as Open_Palm or Closed_Fist
   pinch: float | None = None  # thumb tip to index tip, in palm lengths
   reach: float | None = None  # how far the fingertips are from the wrist, in palm lengths: about 1 in a fist, 2 when open
+  hand_size: float | None = None  # wrist to middle knuckle as seen, in picture widths: larger when nearer
 
 
 class Tilt:
@@ -250,17 +251,20 @@ class Grab:
   hand. A pinch was measured too, and overlaps with both.
   """
 
-  def __init__(self, arm=0.4, still=0.05, fresh=0.6, closed=1.05, opened=1.35, sure=0.1, lost=0.8, speed=6.0,
+  USUAL = 0.1  # a hand's size at a laptop, for measurements that came without one
+
+  def __init__(self, arm=0.4, still=0.5, fresh=0.6, closed=1.05, opened=1.35, sure=0.1, lost=0.8, jump=1.5, speed=60.0,
                cooldown=0.5):
     self.arm, self.still, self.fresh, self.closed, self.opened = arm, still, fresh, closed, opened
-    self.sure, self.lost, self.speed, self.cooldown = sure, lost, speed, cooldown
+    self.sure, self.lost, self.jump, self.speed, self.cooldown = sure, lost, jump, speed, cooldown
     self._quiet_until = -1.0
     self.reset()
 
   def reset(self):
     self.armed = self.holding = False
     self.progress = 0.0
-    self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in picture widths
+    self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in hand sizes
+    self._size = None
     self._at = self._seen = self._still_from = self._palm = self._turning = self._start = None
     self._jumped = False
 
@@ -276,8 +280,8 @@ class Grab:
     """Another hand shows as an impossible speed. Its name is no help: a fist is often taken for the other hand."""
     if self._at is None:
       return True
-    far = math.dist(self._at, (s.hand_x, s.hand_y or 0.0))
-    self._jumped = far > 0.15 and (self._jumped or far / max(1e-3, s.t - self._seen) > self.speed)
+    far = math.dist(self._at, (s.hand_x, s.hand_y or 0.0)) / self._size
+    self._jumped = far > self.jump and (self._jumped or far / max(1e-3, s.t - self._seen) > self.speed)
     return not self._jumped
 
   def _lasted(self, t, seen) -> bool:
@@ -295,12 +299,17 @@ class Grab:
       return None
     here = self._at = (s.hand_x, s.hand_y or 0.0)
     self._seen = s.t
+    if not self.holding:
+      # Everything is counted in hand sizes, so that it feels the same near a wide lens and far from a narrow
+      # one. The size is taken from the flat open palm and kept while carrying: a fist turns and looks smaller.
+      size = s.hand_size or self.USUAL
+      self._size = size if self._size is None or not self.engaged else self._size + (size - self._size) * 0.3 * s.palm
     if self.holding:
       if self._lasted(s.t, s.palm or s.reach > self.opened):
         return self._end(s.t)
       # An opening hand shifts a little, and that must not nudge the window.
       if s.reach < (self.closed + self.opened) / 2:
-        self.move = tuple(f.feed(s.t, x) - a for f, x, a in zip(self._filters, here, self._start))
+        self.move = tuple((f.feed(s.t, x) - a) / self._size for f, x, a in zip(self._filters, here, self._start))
       return None
     if self.armed:
       if s.palm:
@@ -317,7 +326,7 @@ class Grab:
     if not s.palm or s.t < self._quiet_until:
       self._still_from, self.progress = None, 0.0
       return None
-    if self._still_from is None or math.dist(here, self._still_from[1]) > self.still:
+    if self._still_from is None or math.dist(here, self._still_from[1]) > self.still * self._size:
       self._still_from = (s.t, here)
     self.progress = min(1.0, (s.t - self._still_from[0]) / self.arm)
     if self.progress >= 1.0:

@@ -105,6 +105,8 @@ class Measure:
         s.pose = r.gestures[0][0].category_name if r.gestures else ""
         s.palm = s.pose == "Open_Palm"
         s.pinch, s.reach = hand_shape(r.hand_world_landmarks[0])
+        wrist, knuckle = r.hand_landmarks[0][0], r.hand_landmarks[0][9]
+        s.hand_size = math.hypot(wrist.x - knuckle.x, (wrist.y - knuckle.y) * frame.shape[0] / frame.shape[1])
     return s
 
   def close(self):

@@ -6,7 +6,7 @@ from .track import runtime_folder
 
 
 class Carry:
-  SPAN = 0.4    # how much of the picture the hand crosses to cross the whole screen
+  SPAN = 3.5    # how many hand sizes the hand moves to cross the whole screen, about 35 cm
   LARGEST = 0.6  # of the screen; a larger tile shrinks while it is carried, or there would be nowhere to go
 
   def __init__(self, desktop):

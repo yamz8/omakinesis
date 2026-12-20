@@ -342,7 +342,7 @@ def gesture(*rows, d=None):
   return out, d
 assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.3, OPEN, .5))[0] == ["grab", "drop"]
 _, d = gesture((.6, OPEN, .5), (.3, FIST, .5), (.3, FIST, (.5, .7)), (.4, FIST, .7))
-assert abs(d.move[0] - .2) < .01 and abs(d.move[1]) < .01, "the window goes as far as the hand"
+assert abs(d.move[0] - 2) < .1 and abs(d.move[1]) < .1, "the window goes as far as the hand"
 assert gesture((1, FIST, .5), (.5, OPEN, (.3, .7)), (1, FIST, .7))[0] == [], "a fist without a palm held still before it is nothing"
 assert gesture((.2, OPEN, .5), (1, FIST, .5))[0] == [], "a palm shown for a moment does not arm it"
 assert gesture((.6, OPEN, .5), (1, HALF, .5), (1, FIST, .5))[0] == [], "the palm has to close soon"
@@ -351,14 +351,16 @@ assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.05, OPEN, .5), (.5, FIST, .5))[
 assert gesture((.6, OPEN, .5), (.5, FIST, .5), (.5, None, 0), (.5, FIST, .5))[0] == ["grab"], "losing the hand for a moment does not drop"
 assert gesture((.6, OPEN, .5), (.5, FIST, .5), (1.2, None, 0))[0] == ["grab", "drop"], "a hand that went away drops"
 events, d = gesture((.6, OPEN, .3), (.4, FIST, .3), (.3, FIST, .9))
-assert events == ["grab"] and abs(d.move[0]) < .01, "another hand does not pull the window"
+assert events == ["grab"] and abs(d.move[0]) < .1, "another hand does not pull the window"
 assert gesture((.6, OPEN, .3), (.4, FIST, .3), (1.2, FIST, .9))[0] == ["grab", "drop"], "and the window is let go"
 _, d = gesture((.6, OPEN, .5), (.4, FIST, .5), (.3, HALF | dict(reach=1.3), .56))
-assert abs(d.move[0]) < .01, "an opening hand does not nudge the window"
+assert abs(d.move[0]) < .1, "an opening hand does not nudge the window"
+near = lambda x, size: gesture((.6, OPEN | dict(hand_size=size), x), (.3, FIST | dict(hand_size=size * .8), x), (.3, FIST | dict(hand_size=size * .8), (x, x + size * 2)), (.3, FIST | dict(hand_size=size * .6), x + size * 2))[1].move[0]
+assert abs(near(.5, .06) - 2) < .1 and abs(near(.3, .2) - 2) < .1, "the same arm movement counts the same near the camera and far from it"
 rng = random.Random(4); d = Grab(); gesture((.6, OPEN, .5), (.2, FIST, .5), d=d); shaky = []
 for i in range(90):
   d.feed(Sample(t=.8 + i / 30, hand_x=.5 + rng.gauss(0, .003), hand_y=.4, **FIST)); shaky.append(d.move[0])
-assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .003, "a hand held still gives a still window"
+assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .03, "a hand held still gives a still window"
 
 # Carrying, with a pretend Hyprland that tiles what is put down.
 from omarchy_vision.carry import Carry
@@ -380,12 +382,12 @@ def carry(right, down, **window):
     c.drop()
   assert not c.path.exists()
   return h.said
-said = carry(-.3, 0)
+said = carry(-3, 0)
 assert 'layout("preselect l")' in said and said[-1] == 'window.float({ window = "address:0xa", action = "off" })', said
-assert 'layout("preselect r")' in carry(.05, 0) and 'layout("preselect u")' in carry(-.1, -.2) and 'layout("preselect d")' in carry(-.1, .2)
-assert not any("layout" in x or '"off"' in x for x in carry(-.3, 0, floating=True)), "a floating window stays floating"
+assert 'layout("preselect r")' in carry(.5, 0) and 'layout("preselect u")' in carry(-1, -2) and 'layout("preselect d")' in carry(-1, 2)
+assert not any("layout" in x or '"off"' in x for x in carry(-3, 0, floating=True)), "a floating window stays floating"
 for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc"]), dict(workspace=dict(id=-98))):
-  assert carry(.1, 0, **skipped) == [], skipped
+  assert carry(1, 0, **skipped) == [], skipped
 h = Hypr(); c = Carry(h); c.lift(); h.here = 2; c.drop()
 assert not any("cursor" in x or "layout" in x for x in h.said) and '"off"' in h.said[-1], "on another workspace it only goes back"
 Carry(h).lift(); h.said.clear(); Carry(h).drop()
@@ -430,7 +432,7 @@ def reach(segments, desktop=None, **options):
   return l, desktop.steps
 grabbing = lambda roll=3: [(4, 3, None, 0), (1, 3, OPEN, .5), (.5, roll, FIST, .5), (.3, roll, FIST, (.5, .7)), (1, roll, FIST, .7), (.5, 3, OPEN, .7), (1, 3, None, 0)]
 l, steps = reach(grabbing())
-assert l.carry.did == ["lift", "drop"] and abs(l.carry.last[0] - .2) < .02 and steps == [], (l.carry.did, steps)
+assert l.carry.did == ["lift", "drop"] and abs(l.carry.last[0] - 2) < .2 and steps == [], (l.carry.did, steps)
 assert (True, False) in Hand.looked and (False, True) in Hand.looked, "each model rests when it is not needed"
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (12, 3, FIST, .5), (.5, 3, OPEN, .5)])
 assert l.carry.did == ["lift", "drop"] and seen_away == [], "carrying for long does not look like an empty chair"
