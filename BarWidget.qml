@@ -16,7 +16,10 @@ BarWidget {
   }
   property string phase: service ? service.phase : "off"
 
-  readonly property var icons: ({ off: "󱍟", starting: "󱌾", watching: "󱍞", away: "󱍋", dark: "󱌸", paused: "󱍏" })
+  // The mark is a window lifted off two waves, drawn by tools/mark.py: filled while it follows you, outlined when off,
+  // and without its waves when it is on with nobody to follow.
+  FontLoader { id: mark; source: Qt.resolvedUrl("fonts/omakinesis.ttf") }
+  readonly property var icons: ({ off: "\ue001", starting: "\ue001", watching: "\ue000", away: "\ue002", dark: "\ue002", paused: "\ue002" })
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -25,6 +28,7 @@ BarWidget {
     id: button
     bar: root.bar
     text: root.icons[root.phase] || root.icons.off
+    fontFamily: mark.name
     dimmed: root.phase === "off"
     tooltipText: strings.t(root.phase in root.icons ? root.phase : "off")
     onPressed: button => {
