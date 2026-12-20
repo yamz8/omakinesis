@@ -22,7 +22,8 @@ class Carry:
 
   def lift(self) -> bool:
     w = self._get("activewindow")
-    if not w or w["fullscreen"] or w["pinned"] or w["grouped"] or w["workspace"]["id"] < 0:
+    # A special workspace, such as the scratchpad, has no number in some Hyprland versions and a negative one in others.
+    if not w or w["fullscreen"] or w["pinned"] or w["grouped"] or w["workspace"].get("id", -1) < 0:
       return False
     m = next(m for m in self._get("monitors") if m["id"] == w["monitor"])
     width, height = m["width"] / m["scale"], m["height"] / m["scale"]
@@ -68,13 +69,23 @@ class Carry:
       return
     try:
       if not h["floating"]:
-        if self._get("activeworkspace")["id"] == h["workspace"]:
-          tiles = [w for w in self._get("clients") if w["workspace"]["id"] == h["workspace"]
-                   and not w["floating"] and w["address"] != h["address"]]
-          self.ask(f'dispatch hl.dsp.cursor.move({{ x = {round(h["center"][0])}, y = {round(h["center"][1])} }})')
-          if side := self._side(tiles):
-            self.ask(f'dispatch hl.dsp.layout("preselect {side}")')
+        try:
+          self._aim()
+        except (KeyError, ValueError, TypeError, OSError) as error:
+          # Where it lands matters less than that it lands: the window always goes back among the tiles.
+          print(f"could not choose where the window goes: {error!r}", flush=True)
         self._window("float", 'action = "off"')
     finally:
       self.held = None
       self.path.unlink(missing_ok=True)
+
+  def _aim(self):
+    """Point Hyprland at the side of the tile the window is over, so that it lands there."""
+    h = self.held
+    if self._get("activeworkspace").get("id") != h["workspace"]:
+      return
+    tiles = [w for w in self._get("clients") if w["workspace"].get("id") == h["workspace"]
+             and not w["floating"] and w["address"] != h["address"]]
+    self.ask(f'dispatch hl.dsp.cursor.move({{ x = {round(h["center"][0])}, y = {round(h["center"][1])} }})')
+    if side := self._side(tiles):
+      self.ask(f'dispatch hl.dsp.layout("preselect {side}")')

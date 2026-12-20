@@ -387,10 +387,11 @@ class Hypr:
   def __init__(self, **window):
     self.window = dict(address="0xa", at=[600, 30], size=[600, 640], floating=False, fullscreen=0, pinned=False, grouped=[], workspace=dict(id=1), monitor=0) | window
     self.other = dict(self.window, address="0xb", at=[0, 30], size=[1200, 640], floating=False)
+    self.hidden = dict(self.window, address="0xc", workspace=dict(name="special:agent"))  # as Hyprland 0.57 lists it: no number
     self.said, self.here = [], 1
   def ask(self, command):
     if command.startswith("j/"):
-      return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here), "j/clients": [self.window, self.other],
+      return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here), "j/clients": [self.hidden, self.window, self.other],
         "j/monitors": [dict(id=0, x=0, y=0, width=1920, height=1080, scale=1.6, transform=0, reserved=[0, 26, 0, 0])]}[command])
     self.said.append(command.removeprefix("dispatch hl.dsp."))
     return "ok"
@@ -405,10 +406,15 @@ said = carry(-3, 0)
 assert 'layout("preselect l")' in said and said[-1] == 'window.float({ window = "address:0xa", action = "off" })', said
 assert 'layout("preselect r")' in carry(.5, 0) and 'layout("preselect u")' in carry(-1, -2) and 'layout("preselect d")' in carry(-1, 2)
 assert not any("layout" in x or '"off"' in x for x in carry(-3, 0, floating=True)), "a floating window stays floating"
-for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc"]), dict(workspace=dict(id=-98))):
+for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc"]), dict(workspace=dict(id=-98)), dict(workspace=dict(name="special:agent"))):
   assert carry(1, 0, **skipped) == [], skipped
 h = Hypr(); c = Carry(h); c.lift(); h.here = 2; c.drop()
 assert not any("cursor" in x or "layout" in x for x in h.said) and '"off"' in h.said[-1], "on another workspace it only goes back"
+h = Hypr(); c = Carry(h); c.lift(); c.held["area"] = None; real = h.ask
+h.ask = lambda command: real(command) if "clients" not in command else "{"
+c.drop()
+assert '"off"' in h.said[-1] and not c.path.exists(), "a window still goes back when its place can't be worked out"
+h = Hypr()
 Carry(h).lift(); h.said.clear(); Carry(h).drop()
 assert '"off"' in h.said[-1], "a killed run's window is put down by the next"
 
