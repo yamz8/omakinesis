@@ -207,7 +207,7 @@ class Live:
         if now - checked < self.CHECK:
           continue
         # The room got dark and the webcam slowed down: opening it again picks the fast settings.
-        slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not camera.dim else 0
+        slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not getattr(camera, "by_hand", camera.dim) else 0
         checked, pictures = now, camera.pictures
         if self.desktop.locked() or (slow >= 5 and now - opened > self.RETRY):
           return

@@ -269,6 +269,25 @@ room["delay"] = .004
 with track.Camera() as c:
   assert state["exposure_dynamic_framerate"] == 0 and state["auto_exposure"] == 3, "the camera may not send fewer pictures to expose longer"
 assert state.pop("exposure_dynamic_framerate") == 1 and state == OWN
+Capture.retrieve = lambda self: (True, np.full((48, 64, 3), room["light"], np.uint8))
+room["light"] = 18
+with track.Camera() as c:
+  assert c.dim and not c.by_hand, "a camera that keeps its rate in a dim room still gets its pictures brightened"
+  room["light"] = 130
+  for s in c.samples():
+    if not c.dim: break
+  room["light"] = 30
+  for s in c.samples():
+    if c.dim: break
+assert state == OWN
+# A computer too slow for the camera: old pictures are let go, so what is measured is never far behind.
+room["light"], room["delay"] = 130, 0
+with track.Camera() as c:
+  c.measure.sample = lambda frame, t, *_: (time.sleep(.03), Sample(t=t, light=130.0))[1]
+  before = c.pictures
+  measured = sum(1 for _, s in zip(range(8), c.samples()))
+  assert c.pictures - before >= 4 * measured, (c.pictures - before, measured)
+room["delay"] = .06
 # Live: a tilt switches workspaces. The person, desktop and clock are fake.
 from omarchy_vision import live
 now = [0.0]

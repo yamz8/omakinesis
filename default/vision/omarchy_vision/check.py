@@ -10,7 +10,7 @@ from .track import BLACK, SLOW, Camera
 def timed(camera, seconds, face, hand):
   camera.face, camera.hand = face, hand
   began = clock = time.monotonic()
-  took, samples, pictures = [], [], camera.pictures
+  took, samples = [], []
   for s in camera.samples():
     now = time.monotonic()
     took.append(now - clock)
@@ -18,7 +18,7 @@ def timed(camera, seconds, face, hand):
     if now - began > seconds:
       break
     clock = time.monotonic()
-  rate = (camera.pictures - pictures) / (time.monotonic() - began)
+  rate = len(samples) / (time.monotonic() - began)  # the measured ones: the camera may send more than get looked at
   # The wait for the next picture is part of each round, so only the fastest rounds show the work alone.
   return samples, rate, statistics.median(took) * 1000
 

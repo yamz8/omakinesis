@@ -40,6 +40,7 @@ SLOW = 0.66      # of the rate the camera promised
 BLACK = 4        # a closed lid or a covered lens: nothing to adjust to
 VERY_DARK = 9
 BRIGHT = 90
+DIM = 60          # below this the picture is brightened before it is measured
 GLARING = 215
 MAINS = (100, 83.33)  # half a wave of 50 and 60 Hz lamps, in the camera's unit of 1/10000 s
 RESTORE = ("exposure_time_absolute", "gain", "auto_exposure", "exposure_dynamic_framerate")  # automatic locks the first two
@@ -206,6 +207,7 @@ class Camera:
       self._set(exposure_dynamic_framerate=0)
     self._pace(5)
     self.rate, self.light = self._pace(8)
+    self.dim = BLACK <= self.light < DIM
     if self.light < BLACK or self.rate >= SLOW * self.promised or not {"auto_exposure", "exposure_time_absolute"} <= own.keys():
       return
     before, period, limits = self.rate, 10000 / self.promised, own["exposure_time_absolute"]
@@ -244,9 +246,13 @@ class Camera:
 
   def _automatic(self):
     self._restore()
-    self.dim, self.exposure = False, "automatic"
+    self.exposure = "automatic"
     if self._own.get("exposure_dynamic_framerate", {}).get("value") == 1:
       self._set(exposure_dynamic_framerate=0)
+
+  @property
+  def by_hand(self) -> bool:
+    return "auto_exposure" in self._kept
 
   def _restore(self):
     self._kept = {}
@@ -255,7 +261,7 @@ class Camera:
   def samples(self, skip=lambda: False):
     """Measures each picture, except those that skip() says to let pass."""
     misses = quick = dropped = 0
-    since = None
+    since = changing = None
     while True:
       began = time.monotonic()
       if not self.cap.grab():
@@ -279,15 +285,18 @@ class Camera:
       if not ok:
         continue
       s = self.measure.sample(frame, now, self.dim, self.face, self.hand)
-      if "auto_exposure" in self._kept:
-        # Someone turned on a light: stop brightening, and with a lot of light let the camera decide again.
-        since = (since or now) if s.light > (BRIGHT if self.dim else GLARING) else None
+      # The light changes over a day. A dark picture is brightened and a bright one is not, whoever sets the
+      # exposure, and each change has to last a second.
+      other = s.light > BRIGHT if self.dim else BLACK <= s.light < DIM
+      changing = (changing or now) if other else None
+      if changing and now - changing > 1:
+        self.dim, changing = not self.dim, None
+      if self.by_hand:
+        # With a lot of light the camera can decide again.
+        since = (since or now) if s.light > GLARING else None
         if since and now - since > 1:
           since = None
-          if self.dim:
-            self.dim = False
-          else:
-            self._automatic()
+          self._automatic()
       yield s
 
   def close(self):
