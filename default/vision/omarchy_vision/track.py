@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 
+from . import cameras
 from .decide import Sample
 
 MODELS = Path(__file__).resolve().parents[3] / "models"
@@ -32,23 +33,16 @@ def hand_shape(points) -> tuple[float, float]:
   return far(4, 8) / palm, sum(far(0, tip) for tip in (8, 12, 16, 20)) / 4 / palm
 
 
-# In a dim room the webcam lengthens its exposure and drops to 5 or 10 pictures a second, too slow to follow a
-# movement. A short exposure at full gain keeps 30, and the dark picture is brightened before it is measured.
-SLOW = 20
+# In a dim room a webcam lengthens its exposure and drops to 5 or 10 pictures a second, too slow to follow a
+# movement. Then the exposure is set by hand to what still fits in one picture, and the gain is raised as far as
+# this camera needs. If that is still dark, the picture is brightened before it is measured.
+SLOW = 0.66      # of the rate the camera promised
+BLACK = 4        # a closed lid or a covered lens: nothing to adjust to
 VERY_DARK = 9
 BRIGHT = 90
-FAST_EXPOSURE = {"auto_exposure": 1, "exposure_time_absolute": 300, "gain": 8}
-
-
-def camera_controls(device, names) -> dict[str, str]:
-  done = subprocess.run(["v4l2-ctl", "-d", device, "--get-ctrl", ",".join(names)], capture_output=True, text=True)
-  return {k: v.split()[0] for k, _, v in (line.partition(": ") for line in done.stdout.splitlines()) if v}
-
-
-def set_camera_controls(device, values) -> None:
-  # One at a time: the exposure time and gain are refused while the exposure is automatic.
-  for name, value in values.items():
-    subprocess.run(["v4l2-ctl", "-d", device, "--set-ctrl", f"{name}={value}"], capture_output=True)
+GLARING = 215
+MAINS = (100, 83.33)  # half a wave of 50 and 60 Hz lamps, in the camera's unit of 1/10000 s
+RESTORE = ("exposure_time_absolute", "gain", "auto_exposure", "exposure_dynamic_framerate")  # automatic locks the first two
 
 
 class Measure:
@@ -125,101 +119,174 @@ def runtime_folder() -> Path:
   return folder
 
 
-def saved_controls(device) -> Path:
-  """Where the camera's own settings wait while ours are in use, so that a crash can't lose them."""
-  return runtime_folder() / f"{Path(device).name}.json"
+def saved_controls(key) -> Path:
+  """Where a camera's own settings wait while ours are in use, so that a crash can't lose them."""
+  return runtime_folder() / f"{key}.controls.json"
 
 
-def restore_controls(device) -> None:
-  saved = saved_controls(device)
-  if saved.exists():
-    set_camera_controls(device, json.loads(saved.read_text()))
+def restore_controls(found=None) -> None:
+  """Every camera gets back what was saved for it, whatever /dev/video number it has by now."""
+  waiting = list(runtime_folder().glob("*.controls.json"))
+  if waiting and found is None:
+    found = cameras.connected()
+  for saved in waiting:
+    for camera in found:
+      if camera.usable and saved == saved_controls(camera.key):
+        cameras.set_controls(camera.device, json.loads(saved.read_text()))
+        break
+    # An unplugged camera has gone back to its own settings by itself.
     saved.unlink()
 
 
 class Camera:
-  def __init__(self, device="/dev/video0", face=True, hand=True):
+  def __init__(self, wanted="auto", face=True, hand=True):
     # MediaPipe's native code logs to stderr whatever its log level, over whatever is on the screen.
     self.stderr = os.dup(2)
-    self.cap, self.measure, self.device, self.dim = None, None, device, False
+    self.cap, self.measure, self.device, self.dim = None, None, "", False
+    self.name, self.key, self.exposure = "", "", "automatic"
+    self.promised = self.rate = 30.0
     self.pictures = 0
     self.face = self.hand = True  # what to look for in the next picture; each costs about 30 ms
+    self._kept = {}
     try:
       quiet = os.open(os.devnull, os.O_WRONLY)
       os.dup2(quiet, 2)
       os.close(quiet)
-      self._open(device, face, hand)
+      self._open(wanted, face, hand)
     except BaseException:
       self.close()
       raise
 
-  def _open(self, device, face, hand):
+  def _open(self, wanted, face, hand):
     import cv2
 
-    self._restore()  # left behind when an earlier run was killed
+    found = cameras.connected()
+    restore_controls(found)  # left behind when an earlier run was killed
+    chosen = cameras.choose(found, wanted)
+    self.device, self.name, self.key = chosen.device, chosen.name, chosen.key
+    fourcc, width, height, self.promised = cameras.best_mode(cameras.modes(self.device)) or ("MJPG", 640, 480, 30.0)
+    self.size = (width, height)
     self.measure = Measure(face, hand)
-    self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    self.cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
     if not self.cap.isOpened():
-      raise RuntimeError(f"Could not open the camera {device}. Another app may be using it.")
-    self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    self._light(5)
-    began = time.monotonic()
-    self._light(6)
-    if 6 / (time.monotonic() - began) < SLOW:
-      self._go_fast()
+      raise RuntimeError(f"Could not open the camera {self.name}. Another app may be using it.")
+    self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    self.cap.set(cv2.CAP_PROP_FPS, self.promised)
+    self._settle()
 
-  def _light(self, count) -> float:
-    """Read some pictures and return how bright the last one is."""
-    light = None
+  def _pace(self, count) -> tuple[float, float]:
+    """Read some pictures. Returns how many arrive in a second and how bright they are."""
+    began, lights = time.monotonic(), []
     for _ in range(count):
       ok, frame = self.cap.read()
-      light = float(frame[::8, ::8].mean()) if ok else light
-    if light is None:
+      if ok:
+        lights.append(float(frame[::8, ::8].mean()))
+    if not lights:
       raise RuntimeError("The camera is not sending pictures.")
-    return light
+    self._flicker = (max(lights) - min(lights)) / (sum(lights) / len(lights) + 1)
+    return count / (time.monotonic() - began), lights[-1]
 
-  def _go_fast(self):
-    own = camera_controls(self.device, FAST_EXPOSURE)
-    if len(own) < len(FAST_EXPOSURE):
+  def _set(self, **values):
+    """Change the camera's controls, after writing down what they were."""
+    for name in values:
+      self._kept.setdefault(name, self._own[name]["value"])
+    saved_controls(self.key).write_text(json.dumps({name: self._kept[name] for name in RESTORE if name in self._kept}))
+    cameras.set_controls(self.device, values)
+
+  def _settle(self):
+    """The camera's automatic exposure where it keeps up, and one set by hand from this camera's own ranges
+    where it does not."""
+    own = self._own = cameras.controls(self.device)
+    if own.get("exposure_dynamic_framerate", {}).get("value") == 1:
+      # This lets a camera send fewer pictures in order to expose each for longer.
+      self._set(exposure_dynamic_framerate=0)
+    self._pace(5)
+    self.rate, self.light = self._pace(8)
+    if self.light < BLACK or self.rate >= SLOW * self.promised or not {"auto_exposure", "exposure_time_absolute"} <= own.keys():
       return
-    # Automatic exposure goes back last, since it locks the other two.
-    own = {k: own[k] for k in ("exposure_time_absolute", "gain", "auto_exposure")}
-    saved_controls(self.device).write_text(json.dumps(own))
-    set_camera_controls(self.device, FAST_EXPOSURE)
-    # Automatic exposure hides how dark a room is. If it is bright after all, the pictures were slow for another reason.
-    self.dim = self._light(8) < BRIGHT
-    if not self.dim:
-      self._restore()
+    before, period, limits = self.rate, 10000 / self.promised, own["exposure_time_absolute"]
+    # As long as fits in one picture, and a whole number of lamp flickers, or the brightness wobbles. Which
+    # mains the room has is not known, so both are tried.
+    lengths = {int(min(max(int(period / half) * half or period * 0.9, limits.get("min", 1)), limits.get("max", period))) for half in MAINS}
+    self._set(auto_exposure=1)
+    tried = []
+    for length in sorted(lengths):
+      self._set(exposure_time_absolute=length)
+      self._pace(3)
+      self._pace(6)
+      tried.append((self._flicker, length))
+    length = min(tried)[1]
+    self._set(exposure_time_absolute=length)
+    gain = own.get("gain", {})
+    if "max" in gain:
+      # Each camera counts gain in its own way, so the lowest that is bright enough is searched for.
+      low, high = gain["min"], gain["max"]
+      while low < high:
+        middle = (low + high) // 2
+        self._set(gain=middle)
+        self._pace(2)
+        if self._pace(2)[1] < BRIGHT + 10:
+          low = middle + 1
+        else:
+          high = middle
+      self._set(gain=low)
+    self._pace(3)
+    self.rate, self.light = self._pace(8)
+    if self.rate < before * 1.2:
+      # The pictures were slow for another reason, such as a busy computer.
+      self._automatic()
+    else:
+      self.dim, self.exposure = self.light < BRIGHT, f"{length / 10:.0f} ms, set by hand"
+
+  def _automatic(self):
+    self._restore()
+    self.dim, self.exposure = False, "automatic"
+    if self._own.get("exposure_dynamic_framerate", {}).get("value") == 1:
+      self._set(exposure_dynamic_framerate=0)
 
   def _restore(self):
-    restore_controls(self.device)
+    self._kept = {}
+    restore_controls()
 
   def samples(self, skip=lambda: False):
     """Measures each picture, except those that skip() says to let pass."""
-    misses, bright_since = 0, None
+    misses = quick = dropped = 0
+    since = None
     while True:
-      if skip() and self.cap.grab():
-        self.pictures += 1
-        misses = 0
-        continue
-      ok, frame = self.cap.read()
-      if ok:
-        self.pictures += 1
-        misses, now = 0, time.monotonic()
-        s = self.measure.sample(frame, now, self.dim, self.face, self.hand)
-        if self.dim:
-          # Someone turned on a light.
-          bright_since = (bright_since or now) if s.light > BRIGHT else None
-          if bright_since and now - bright_since > 1:
-            self._restore()
-            self.dim = False
-        yield s
-      else:
+      began = time.monotonic()
+      if not self.cap.grab():
         misses += 1
         if misses > 30:
           raise RuntimeError("The camera stopped sending pictures.")
+        continue
+      now = time.monotonic()
+      self.pictures += 1
+      misses = 0
+      # Pictures that were already waiting are old. One is fine, but two in a row mean the measuring is slower
+      # than the camera, and everything shown would lag further and further behind the hand.
+      quick = quick + 1 if now - began < 0.002 else 0
+      if quick >= 2 and dropped < 5:
+        dropped += 1
+        continue
+      dropped = 0
+      if skip():
+        continue
+      ok, frame = self.cap.retrieve()
+      if not ok:
+        continue
+      s = self.measure.sample(frame, now, self.dim, self.face, self.hand)
+      if "auto_exposure" in self._kept:
+        # Someone turned on a light: stop brightening, and with a lot of light let the camera decide again.
+        since = (since or now) if s.light > (BRIGHT if self.dim else GLARING) else None
+        if since and now - since > 1:
+          since = None
+          if self.dim:
+            self.dim = False
+          else:
+            self._automatic()
+      yield s
 
   def close(self):
     """Every step runs, whatever happens to the others, and a second Ctrl+C can't stop it halfway."""

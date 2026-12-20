@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Switch workspaces with a head tilt and carry windows by hand, seen by the laptop camera
-# omarchy:args=<on|off|toggle|status|tilt|grab|watch|test>
+# omarchy:args=<on|off|toggle|status|tilt|grab|check|watch|test>
 
 set -euo pipefail
 
@@ -22,6 +22,7 @@ Usage: omarchy-vision <command>
             Tilt your head to switch workspaces
   grab <on|off|toggle>
             Hold up an open palm, close it to pick up the active window, move, open it to put it down
+  check     Show which camera is used and how well it sees you, in numbers
   watch <tilt|turn|swipe>
             Practice in a camera window; nothing is switched
   test      Compare the three movements, about four minutes
@@ -121,14 +122,14 @@ case ${1:-} in
   tilt | grab) set_option "$@" ;;
   status)
     if active; then
-      echo "Camera control is on ($(phase))"
+      echo "Camera control is on ($(phase)), using $(jq -r '.camera // "the camera"' "$STATE")"
       jq -r '"Switched \(.switches) times, \(.cancelled // 0) tilts not held to the end, carried \(.grabs // 0) windows"' "$STATE"
     else
       echo "Camera control is off"
     fi
     ;;
-  run | clean | watch | test)
-    if [[ $1 == watch || $1 == test ]] && active; then
+  run | clean | check | watch | test)
+    if [[ $1 == watch || $1 == test || $1 == check ]] && active; then
       echo "Camera control is using the camera. Run omarchy-vision off first." >&2
       exit 1
     fi

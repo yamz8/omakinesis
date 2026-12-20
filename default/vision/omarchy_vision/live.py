@@ -12,7 +12,7 @@ from .carry import Carry
 from .decide import Grab, Sample, Tilt
 from .track import SLOW, Camera, restore_controls, runtime_folder
 
-DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "/dev/video0"}
+DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
 LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
 
 
@@ -34,6 +34,8 @@ def settings() -> dict:
   for name in ("tilt", "grab", "reverse"):
     if type(values[name]) is not bool:
       raise RuntimeError(f"{name} in {path} must be true or false.")
+  if type(values["camera"]) is not str or not values["camera"]:
+    raise RuntimeError(f"camera in {path} must be auto, a name or a /dev path.")
   if not values["tilt"] and not values["grab"]:
     raise RuntimeError("Head tilt and grab are both switched off.")
   return values
@@ -86,22 +88,26 @@ class Live:
     self.tilt = None
     self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
     self.still = []
-    self.count = self.skipped = 0
-    self.seen = 0.0
+    self.rate = 30.0
+    self.seen = self.measured = 0.0
     self.switches = self.cancelled = self.grabs = 0
 
   def skip(self) -> bool:
-    """A still head needs 10 pictures a second, a moving one all of them, and an empty chair 3."""
-    self.count += 1
+    """A still head needs 10 pictures a second, a moving one or a hand all of them, and an empty chair 3."""
+    now = self.clock()
     if self.grab and self.grab.interested:
-      every = 1
-    elif self.clock() - self.seen > self.ALONE:
-      every = 10
+      return False
+    if now - self.seen > self.ALONE:
+      wanted = 3
     elif self.tilt and self.tilt.value is not None and abs(self.tilt.value) >= self.tilt.release:
-      every = 1
+      return False
     else:
-      every = 3
-    return self.count % every != 0
+      wanted = 10
+    # Counted in time, so that a camera with twice the pictures does not cost twice the work.
+    if now - self.measured < 1 / wanted - 0.5 / self.rate:
+      return True
+    self.measured = now
+    return False
 
   def missing(self, s) -> str:
     """Why nobody has been seen for a while."""
@@ -186,6 +192,9 @@ class Live:
   def look(self):
     with self.camera(self.options["camera"], hand=bool(self.grab)) as camera:
       checked = opened = self.clock()
+      self.rate = getattr(camera, "rate", 30.0)
+      slowest = SLOW * getattr(camera, "promised", 30.0)
+      self.state.show(camera=getattr(camera, "name", ""))
       pictures = camera.pictures
       slow = 0
       for s in camera.samples(self.skip):
@@ -198,7 +207,7 @@ class Live:
         if now - checked < self.CHECK:
           continue
         # The room got dark and the webcam slowed down: opening it again picks the fast settings.
-        slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < SLOW and not camera.dim else 0
+        slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not camera.dim else 0
         checked, pictures = now, camera.pictures
         if self.desktop.locked() or (slow >= 5 and now - opened > self.RETRY):
           return
@@ -236,7 +245,7 @@ def run() -> int:
 
 def clean() -> int:
   """After the background program ended in any way, even killed: the camera as it was, and the bar says off."""
-  restore_controls(settings_device())
+  restore_controls()
   try:
     Carry(Hyprland()).drop()
   except (OSError, KeyError, ValueError) as error:
@@ -244,9 +253,3 @@ def clean() -> int:
   State().show(phase="off", side="", progress=0, hand="", palm=0)
   return 0
 
-
-def settings_device() -> str:
-  try:
-    return settings()["camera"]
-  except RuntimeError:
-    return DEFAULTS["camera"]

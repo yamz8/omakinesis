@@ -142,22 +142,49 @@ assert r["tilt"]["right"] == r["turn"]["right"] == 4 and r["swipe"]["not_ready"]
 assert r["accidents"] == {"tilt": 0, "turn": 0, "swipe": 0}, r
 assert "4 of 4" in summary(r)
 
+# Which camera, and what it is asked for.
+from omarchy_vision import cameras
+F = cameras.Found
+color, grey = frozenset({"MJPG", "YUYV"}), frozenset({"GREY"})
+laptop = [F("/dev/video0", "Laptop Cam", "a", False, color), F("/dev/video1", "Laptop Cam", "a", False), F("/dev/video2", "Laptop Cam", "a", False, grey)]
+usb = [F("/dev/video3", "Desk Cam", "b", True, color), F("/dev/video4", "Desk Cam", "b", True)]
+assert cameras.choose(laptop).device == "/dev/video0", "never the infrared camera"
+assert cameras.choose(laptop + usb).name == "Desk Cam" and cameras.choose(usb + laptop).name == "Desk Cam", "a plugged-in camera goes first, wherever it is listed"
+assert cameras.choose(laptop + usb, "laptop").device == "/dev/video0" and cameras.choose(laptop + usb, "/dev/video3").name == "Desk Cam"
+assert cameras.choose([F("/dev/video1", "Old", "c", None, color), *laptop]).name == "Old", "a computer that does not say counts before built in"
+for none, wanted in (([], "auto"), (laptop[1:], "auto"), (laptop, "desk"), (laptop, "/dev/video2")):
+  try: cameras.choose(none, wanted)
+  except RuntimeError: continue
+  raise AssertionError(wanted)
+best = cameras.best_mode
+assert best([("MJPG", 1280, 720, 30.0), ("MJPG", 640, 480, 30.0), ("YUYV", 640, 480, 30.0)]) == ("MJPG", 640, 480, 30.0)
+assert best([("YUYV", 640, 480, 30.0), ("MJPG", 1280, 720, 60.0), ("MJPG", 1920, 1080, 60.0)]) == ("MJPG", 1280, 720, 60.0), "the fastest, but not a huge picture"
+assert best([("MJPG", 320, 240, 120.0), ("MJPG", 640, 480, 30.0)])[1] == 640, "not a picture too small to find a hand in"
+assert best([("GREY", 640, 480, 30.0)]) is None and best([("YUYV", 320, 240, 15.0)]) == ("YUYV", 320, 240, 15.0)
+
 # The camera's own settings always come back. Everything below is fake: no camera is opened.
 import json, os, signal, sys, tempfile, time, types
 import numpy as np
 from omarchy_vision import track
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
-OWN = {"auto_exposure": "3", "exposure_time_absolute": "600", "gain": "1"}
+OWN = {"auto_exposure": 3, "exposure_time_absolute": 600, "gain": 1}
+RANGE = {"gain": (1, 8), "exposure_time_absolute": (10, 626), "auto_exposure": (0, 3)}
 state, room, calls = dict(OWN), {"dark": True, "delay": .06}, []
+there = [F("/dev/video0", "Laptop Cam", "a", False, color)]
 
 class Capture:
   def __init__(self, *_): calls.append("open")
   def isOpened(self): return True
   def set(self, *_): pass
-  def read(self):
-    fast = state["auto_exposure"] != "3"
-    time.sleep(.001 if fast else room["delay"])
-    return True, np.full((48, 64, 3), 18 if fast and room["dark"] else 120, np.uint8)
+  def grab(self):
+    by_hand = state["auto_exposure"] != 3
+    time.sleep(.004 if by_hand and not room.get("busy") else room["delay"])
+    return True
+  def retrieve(self):
+    by_hand = state["auto_exposure"] != 3
+    light = 120 if not room["dark"] else min(110, 4 * state["gain"] * state["exposure_time_absolute"] / 300 * room.get("lamp", 2)) if by_hand else 120
+    return True, np.full((48, 64, 3), light, np.uint8)
+  def read(self): self.grab(); return self.retrieve()
   def release(self):
     calls.append("release")
     if room.get("broken"): raise OSError("camera unplugged")
@@ -165,20 +192,39 @@ class Measure:
   def __init__(self, *_): pass
   def sample(self, frame, t, dim, face, hand): return Sample(t=t, light=float(frame.mean()))
   def close(self): calls.append("models closed")
-sys.modules["cv2"] = types.SimpleNamespace(VideoCapture=Capture, CAP_V4L2=0, CAP_PROP_FOURCC=0, CAP_PROP_FRAME_WIDTH=0, CAP_PROP_FRAME_HEIGHT=0, VideoWriter_fourcc=lambda *_: 0)
+sys.modules["cv2"] = types.SimpleNamespace(VideoCapture=Capture, CAP_V4L2=0, CAP_PROP_FOURCC=0, CAP_PROP_FRAME_WIDTH=0, CAP_PROP_FRAME_HEIGHT=0, CAP_PROP_FPS=0, VideoWriter_fourcc=lambda *_: 0)
 def put(device, values):
   for k, v in values.items():
-    state[k] = str(v)
+    assert RANGE.get(k, (0, 1))[0] <= v <= RANGE.get(k, (0, 1))[1], (k, v)
+    state[k] = v
     if room.get("impatient"): os.kill(os.getpid(), signal.SIGINT)
-track.Measure, track.set_camera_controls = Measure, put
-track.camera_controls = lambda device, names: {k: state[k] for k in names}
+track.Measure = Measure
+cameras.set_controls = put
+cameras.connected = lambda: there
+cameras.modes = lambda device: [("MJPG", 640, 480, 30.0)]
+cameras.controls = lambda device: {k: dict(value=v, **dict(zip(("min", "max"), RANGE[k])) if k in RANGE else {}) for k, v in state.items()}
 
 with track.Camera() as c:
-  assert c.dim and state["auto_exposure"] == "1"
+  assert c.dim and state["auto_exposure"] == 1 and state["gain"] == 8, state
+  assert state["exposure_time_absolute"] in (300, 333), "an exposure that fits in one picture and in the lamps' flicker"
 assert state == OWN, "a normal exit restores the camera"
-assert not track.saved_controls("/dev/video0").exists(), "old settings are not kept to overwrite newer ones"
+assert not track.saved_controls("a").exists(), "old settings are not kept to overwrite newer ones"
+room["lamp"] = 20
+with track.Camera() as c:
+  assert not c.dim and 1 < state["gain"] < 8, "only as much gain as this room needs"
+assert state == OWN
+room["lamp"] = 2
 c = track.Camera(); c.close = None  # killed: nothing is cleaned up
-assert state["auto_exposure"] == "1"
+assert state["auto_exposure"] == 1
+os.dup2(c.stderr, 2)
+there[:] = [F("/dev/video0", "Desk Cam", "b", True, color), F("/dev/video2", "Laptop Cam", "a", False, color)]
+sent = []
+cameras.set_controls = lambda device, values: (sent.append(device), put(device, values))
+track.restore_controls()
+assert set(sent) == {"/dev/video2"} and state == OWN, "after plugging in another camera, the settings still go back to the one they came from"
+cameras.set_controls = put
+there[:] = [F("/dev/video0", "Laptop Cam", "a", False, color)]
+c = track.Camera(); c.close = None
 os.dup2(c.stderr, 2)
 with track.Camera() as c:
   assert c.dim
@@ -191,15 +237,38 @@ c = track.Camera(); room["broken"] = True
 quiet = os.dup(c.stderr); os.dup2(os.open(os.devnull, os.O_WRONLY), c.stderr)
 c.close(); os.dup2(quiet, 2); room["broken"] = False
 assert state == OWN and calls[-1] == "models closed", "a camera that fails to close does not stop the rest"
-room["dark"] = False
+room["busy"] = True
 with track.Camera() as c:
-  assert not c.dim and state == OWN, "a slow computer in a bright room keeps automatic exposure"
+  assert not c.dim and state == OWN, "a slow computer keeps automatic exposure"
+room["busy"] = False
+room["delay"] = .004
+with track.Camera() as c:
+  assert state == OWN and c.exposure == "automatic", "a camera that keeps up is left alone"
+room.update(delay=.06, dark=True)
+state["auto_exposure"] = 3
+room["dark"] = "black"
+Capture.retrieve = lambda self: (True, np.full((48, 64, 3), 1 if room["dark"] == "black" else 120, np.uint8))
+with track.Camera() as c:
+  assert state == OWN, "a closed lid is not a dim room"
 room["dark"] = True
+del Capture.retrieve
+Capture.retrieve = lambda self: (True, np.full((48, 64, 3), 120 if state["auto_exposure"] == 3 or not room["dark"] else 18, np.uint8))
 with track.Camera() as c:
+  assert c.dim
   room["dark"] = False
   for s in c.samples():
     if not c.dim: break
-  assert state == OWN, "turning on a light goes back to automatic exposure"
+  for i, s in zip(range(40), c.samples()): pass
+  assert state["auto_exposure"] == 1, "an ordinary light only stops the brightening"
+  Capture.retrieve = lambda self: (True, np.full((48, 64, 3), 120 if state["auto_exposure"] == 3 else 240, np.uint8))
+  for s in c.samples():
+    if state["auto_exposure"] == 3: break
+assert state == OWN, "a lot of light goes back to automatic exposure"
+state["exposure_dynamic_framerate"] = 1
+room["delay"] = .004
+with track.Camera() as c:
+  assert state["exposure_dynamic_framerate"] == 0 and state["auto_exposure"] == 3, "the camera may not send fewer pictures to expose longer"
+assert state.pop("exposure_dynamic_framerate") == 1 and state == OWN
 # Live: a tilt switches workspaces. The person, desktop and clock are fake.
 from omarchy_vision import live
 now = [0.0]
@@ -378,14 +447,14 @@ assert l.carry.did == ["lift", "drop"] and l.state.now["hand"] == "", "switching
 l, _ = reach(grabbing(), grab=False)
 assert l.carry is None, "off unless asked for"
 
-state.update(auto_exposure="1", gain="8")
-track.saved_controls("/dev/video0").write_text(json.dumps(OWN))
+state.update(auto_exposure=1, gain=8)
+track.saved_controls("a").write_text(json.dumps(OWN))
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 live.clean()
 assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "off", "a killed run still ends with the camera as it was and the bar off"
 live.settings_path().parent.mkdir(); live.settings_path().write_text('{"hold": 1}')
 assert live.settings()["hold"] == 1 and live.settings()["angle"] == 16
-for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"grab": "yes"}', '{"tilt": false}'):
+for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"grab": "yes"}', '{"tilt": false}', '{"camera": 0}'):
   live.settings_path().write_text(bad)
   try: live.settings()
   except RuntimeError: continue

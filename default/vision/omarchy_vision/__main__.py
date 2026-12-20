@@ -172,6 +172,7 @@ def main():
   watch.add_argument("--seconds", type=float, default=600)
   sub.add_parser("run", help="What `on` starts in the background")
   sub.add_parser("clean", help="What runs after it ends")
+  sub.add_parser("check", help="Show what the camera gives the tracking")
   args = parser.parse_args()
 
   # Closing the terminal must still put the camera's settings back.
@@ -181,14 +182,24 @@ def main():
     from . import live
     return getattr(live, args.verb)()
 
+  from .live import settings
   from .track import Camera
+  if args.verb == "check":
+    from . import check
+    try:
+      return check.run(settings()["camera"])
+    except KeyboardInterrupt:
+      return 0
+    except RuntimeError as error:
+      print(f"\n  {error}", file=sys.stderr)
+      return 1
   from .window import Closed, Window
   RUNS.mkdir(exist_ok=True)
   RUNS.chmod(0o700)
   # Only the test is recorded. Where someone looks all day is nobody's business, so free practice leaves nothing.
   path = RUNS / f"test-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
   try:
-    with Camera() as camera, (path if args.verb == "test" else Path("/dev/null")).open("w") as log:
+    with Camera(settings()["camera"]) as camera, (path if args.verb == "test" else Path("/dev/null")).open("w") as log:
       window = Window(camera.measure)
       session = Session(camera.samples(), window.paint, log)
       if args.verb == "test":
