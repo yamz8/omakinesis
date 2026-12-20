@@ -12,9 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
-sys.path.insert(0, str(ROOT / "default/vision"))
-from omarchy_vision import live
-from omarchy_vision.decide import Sample
+sys.path.insert(0, str(ROOT))
+from omakinesis import live
+from omakinesis.decide import Sample
 
 samples, notes = [], []
 for line in sorted((ROOT / "runs").glob("test-*.jsonl"))[-1].read_text().splitlines():

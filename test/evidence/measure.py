@@ -15,12 +15,12 @@ import random
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "default/vision"))
+sys.path.insert(0, str(ROOT))
 out = os.dup(1)
 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
 import cv2
 import numpy as np
-from omarchy_vision.track import Measure
+from omakinesis.track import Measure
 
 DATA, RESULT = ROOT / "testdata", ROOT / "testdata/measured"
 RESULT.mkdir(exist_ok=True)

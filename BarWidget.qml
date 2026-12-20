@@ -4,7 +4,7 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "yamz8.vision"
+  moduleName: "yamz8.omakinesis"
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -12,7 +12,7 @@ BarWidget {
   readonly property var service: {
     var shell = bar ? bar.shell : null
     var _ = shell ? shell._services : null
-    return shell && typeof shell.serviceFor === "function" ? shell.serviceFor("yamz8.vision") : null
+    return shell && typeof shell.serviceFor === "function" ? shell.serviceFor("yamz8.omakinesis") : null
   }
   property string phase: service ? service.phase : "off"
 
@@ -28,7 +28,7 @@ BarWidget {
     dimmed: root.phase === "off"
     tooltipText: strings.t(root.phase in root.icons ? root.phase : "off")
     onPressed: button => {
-      if (root.bar) root.bar.run(button === Qt.RightButton ? "omarchy-vision grab toggle" : "omarchy-vision toggle")
+      if (root.bar) root.bar.run(button === Qt.RightButton ? "omakinesis grab toggle" : "omakinesis toggle")
     }
   }
 }

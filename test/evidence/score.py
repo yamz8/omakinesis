@@ -8,8 +8,8 @@ import statistics
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "default/vision"))
-from omarchy_vision.decide import PalmSwipe, Sample, Tilt, Turn
+sys.path.insert(0, str(ROOT))
+from omakinesis.decide import PalmSwipe, Sample, Tilt, Turn
 
 DATA = ROOT / "testdata/measured"
 

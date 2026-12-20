@@ -1,4 +1,4 @@
-# omarchy-vision
+# omakinesis
 
 Work on the computer with movement, seen by the laptop camera. Each movement is an option of its own:
 
@@ -6,17 +6,17 @@ Work on the computer with movement, seen by the laptop camera. Each movement is 
 - **grab** (off): hold up an open palm until the ring is full, close your hand to pick up the active window, move it, and open your hand to put it down. It tiles on the side of the window it is dropped nearest to. Taking the hand away also puts it down.
 
 ```
-omarchy-vision on | off | toggle | status
-omarchy-vision grab on | off
-omarchy-vision tilt on | off
-omarchy-vision check
+omakinesis on | off | toggle | status
+omakinesis grab on | off
+omakinesis tilt on | off
+omakinesis check
 ```
 
 `check` shows which camera is used and how well it sees you, in numbers: its picture rate, the light, and how often your face and hand were found. Run it first on a new computer or with a new camera, and send its output along with a report.
 
 Click the head in the bar to turn the camera on or off: outlined is off, filled means it is watching. Right-click it to switch grab on or off. It never starts by itself, and the camera turns off while the screen is locked. Pictures are measured in memory and never saved or sent. While it is on, no other app can use the camera it watches with, so turn it off before a video call with that camera.
 
-Settings are in `~/.config/omarchy/vision.json` and are read when it starts:
+Settings are in `~/.config/omarchy/omakinesis.json` and are read when it starts:
 
 - `camera`: `auto` (a plugged-in camera before the built-in one), part of a camera's name, or a `/dev/video` path
 - `tilt`, `grab`: which movements are on
@@ -26,16 +26,16 @@ Settings are in `~/.config/omarchy/vision.json` and are read when it starts:
 
 ## What is outside this folder
 
-- `~/.local/bin/omarchy-vision` and `~/.config/omarchy/plugins/yamz8.vision`, both links to here
-- the `yamz8.vision` entry in `~/.config/omarchy/shell.json`
-- `~/.config/omarchy/vision.json`
+- `~/.local/bin/omakinesis` and `~/.config/omarchy/plugins/yamz8.omakinesis`, both links to here
+- the `yamz8.omakinesis` entry in `~/.config/omarchy/shell.json`
+- `~/.config/omarchy/omakinesis.json`
 
 To remove it all:
 
 ```
-omarchy-vision off
-omarchy plugin disable yamz8.vision
-rm ~/.local/bin/omarchy-vision ~/.config/omarchy/plugins/yamz8.vision ~/.config/omarchy/vision.json
+omakinesis off
+omarchy plugin disable yamz8.omakinesis
+rm ~/.local/bin/omakinesis ~/.config/omarchy/plugins/yamz8.omakinesis ~/.config/omarchy/omakinesis.json
 ```
 
 ## Cameras

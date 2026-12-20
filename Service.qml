@@ -7,7 +7,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Follows what omarchy-vision writes about itself, and draws the ring that fills while a tilt or an open palm is held.
+// Follows what omakinesis writes about itself, and draws the ring that fills while a tilt or an open palm is held.
 Item {
   id: root
 
@@ -50,7 +50,7 @@ Item {
 
   FileView {
     id: file
-    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omarchy-vision/state.json"
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/state.json"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
@@ -59,7 +59,7 @@ Item {
   }
 
   IpcHandler {
-    target: "yamz8.vision"
+    target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
     function refresh(): string { file.reload(); return "ok" }
     function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, shown: root.showing }) }
@@ -69,7 +69,7 @@ Item {
     id: panel
     shown: root.showing
     shownKeyboardFocus: WlrKeyboardFocus.None
-    WlrLayershell.namespace: "omarchy-vision"
+    WlrLayershell.namespace: "omakinesis"
     mask: Region {}
 
     Rectangle {

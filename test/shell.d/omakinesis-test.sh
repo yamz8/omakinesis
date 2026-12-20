@@ -3,12 +3,12 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-PYTHONPATH="$ROOT/default/vision" /usr/bin/python3 - <<'PY'
+PYTHONPATH="$ROOT" /usr/bin/python3 - <<'PY'
 import random
 from types import SimpleNamespace as P
-from omarchy_vision.decide import PalmSwipe, Sample, Tilt, Turn
-from omarchy_vision.track import eye_roll
-from omarchy_vision.__main__ import Session, guided, summary
+from omakinesis.decide import PalmSwipe, Sample, Tilt, Turn
+from omakinesis.track import eye_roll
+from omakinesis.__main__ import Session, guided, summary
 
 FPS = 20
 def play(d, segments, key="roll", **fixed):
@@ -143,7 +143,7 @@ assert r["accidents"] == {"tilt": 0, "turn": 0, "swipe": 0}, r
 assert "4 of 4" in summary(r)
 
 # Which camera, and what it is asked for.
-from omarchy_vision import cameras
+from omakinesis import cameras
 F = cameras.Found
 color, grey = frozenset({"MJPG", "YUYV"}), frozenset({"GREY"})
 laptop = [F("/dev/video0", "Laptop Cam", "a", False, color), F("/dev/video1", "Laptop Cam", "a", False), F("/dev/video2", "Laptop Cam", "a", False, grey)]
@@ -165,7 +165,7 @@ assert best([("GREY", 640, 480, 30.0)]) is None and best([("YUYV", 320, 240, 15.
 # The camera's own settings always come back. Everything below is fake: no camera is opened.
 import json, os, signal, sys, tempfile, time, types
 import numpy as np
-from omarchy_vision import track
+from omakinesis import track
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
 OWN = {"auto_exposure": 3, "exposure_time_absolute": 600, "gain": 1}
 RANGE = {"gain": (1, 8), "exposure_time_absolute": (10, 626), "auto_exposure": (0, 3)}
@@ -289,7 +289,7 @@ with track.Camera() as c:
   assert c.pictures - before >= 4 * measured, (c.pictures - before, measured)
 room["delay"] = .06
 # Live: a tilt switches workspaces. The person, desktop and clock are fake.
-from omarchy_vision import live
+from omakinesis import live
 now = [0.0]
 class Desktop:
   def __init__(self, locked=lambda: False): self.locked, self.steps = locked, []
@@ -345,7 +345,7 @@ assert len(sit([(3, 3), (30, 3)])[1].measured) < 340, "a still head is measured 
 assert json.loads(live.State().path.read_text())["phase"] == "watching"
 
 # Grab: an open palm, a closed hand, a move, an open hand.
-from omarchy_vision.decide import Grab
+from omakinesis.decide import Grab
 OPEN, FIST = dict(palm=True, pose="Open_Palm", reach=1.75), dict(pose="Closed_Fist", reach=.8)
 HALF = dict(reach=1.2)
 def gesture(*rows, d=None):
@@ -382,7 +382,7 @@ for i in range(90):
 assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .03, "a hand held still gives a still window"
 
 # Carrying, with a pretend Hyprland that tiles what is put down.
-from omarchy_vision.carry import Carry
+from omakinesis.carry import Carry
 class Hypr:
   def __init__(self, **window):
     self.window = dict(address="0xa", at=[600, 30], size=[600, 640], floating=False, fullscreen=0, pinned=False, grouped=[], workspace=dict(id=1), monitor=0) | window

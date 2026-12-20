@@ -1,4 +1,4 @@
-"""omarchy-vision: switch workspaces with a head tilt, or practice the movements in a window."""
+"""omakinesis: switch workspaces with a head tilt, or practice the movements in a window."""
 
 import argparse
 from dataclasses import asdict
@@ -12,7 +12,7 @@ import time
 
 from .decide import PalmSwipe, Sample, Tilt, Turn
 
-RUNS = Path(__file__).resolve().parents[3] / "runs"
+RUNS = Path(__file__).resolve().parents[1] / "runs"
 BLACK = "The picture is black. Open the lid or turn on a light."
 KINDS = {"tilt": "Head tilt", "turn": "Head turn", "swipe": "Palm swipe"}
 HOW = {
@@ -162,7 +162,7 @@ def summary(r):
 
 
 def main():
-  parser = argparse.ArgumentParser(prog="omarchy-vision", description=__doc__)
+  parser = argparse.ArgumentParser(prog="omakinesis", description=__doc__)
   sub = parser.add_subparsers(dest="verb", required=True)
   test = sub.add_parser("test", help="Guided comparison of the three movements, about four minutes")
   test.add_argument("--count", type=int, default=6)

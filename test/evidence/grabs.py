@@ -4,8 +4,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "default/vision"))
-from omarchy_vision.decide import Grab, Sample
+sys.path.insert(0, str(ROOT))
+from omakinesis.decide import Grab, Sample
 
 total = {"signing": [0, 0, 0.0], "talking": [0, 0, 0.0]}
 for path in sorted((ROOT / "testdata/measured").glob("video-*.jsonl")):

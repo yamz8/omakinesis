@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "id": "yamz8.vision",
-  "name": "Vision",
+  "id": "yamz8.omakinesis",
+  "name": "Omakinesis",
   "version": "1.0.0",
   "author": "yamz8",
   "description": "Shows when the camera watches, and how far a head tilt or an open palm has to go before it counts.",
@@ -14,7 +14,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Vision",
+    "displayName": "Omakinesis",
     "description": "Turn camera control on or off, and see when the camera is watching",
     "category": "Status",
     "allowMultiple": false,

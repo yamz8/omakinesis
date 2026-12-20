@@ -8,10 +8,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "default/vision"))
+sys.path.insert(0, str(ROOT))
 os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
 import cv2
-from omarchy_vision.track import Measure
+from omakinesis.track import Measure
 
 rows = []
 for folder in sorted((ROOT / "testdata/gestures").iterdir()):

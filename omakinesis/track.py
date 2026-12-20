@@ -12,7 +12,7 @@ import time
 from . import cameras
 from .decide import Sample
 
-MODELS = Path(__file__).resolve().parents[3] / "models"
+MODELS = Path(__file__).resolve().parents[1] / "models"
 RIGHT_EYE, LEFT_EYE = 33, 263  # outer corners, the person's own right and left
 
 
@@ -117,7 +117,7 @@ class Measure:
 
 
 def runtime_folder() -> Path:
-  folder = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omarchy-vision"
+  folder = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "omakinesis"
   folder.mkdir(mode=0o700, exist_ok=True)
   return folder
 
@@ -312,7 +312,7 @@ class Camera:
             step()
         except Exception as error:
           if stderr is not None:
-            os.write(stderr, f"omarchy-vision: {error}\n".encode())
+            os.write(stderr, f"omakinesis: {error}\n".encode())
     finally:
       if stderr is not None:
         os.dup2(stderr, 2)

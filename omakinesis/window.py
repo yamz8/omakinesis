@@ -5,7 +5,7 @@ from pathlib import Path
 import tomllib
 
 WIDTH, HEIGHT, BAR = 960, 640, 128
-TITLE = "Omarchy Vision"
+TITLE = "Omakinesis"
 WHITE, GRAY, GREEN, RED = (245, 245, 245), (170, 170, 170), (120, 210, 120), (110, 110, 235)
 
 

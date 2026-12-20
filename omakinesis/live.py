@@ -1,4 +1,4 @@
-"""Switch workspaces with a head tilt and carry windows by hand. Runs in the background from `omarchy-vision on` until `off`."""
+"""Switch workspaces with a head tilt and carry windows by hand. Runs in the background from `omakinesis on` until `off`."""
 
 import json
 import os
@@ -17,7 +17,7 @@ LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
 
 
 def settings_path() -> Path:
-  return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "omarchy" / "vision.json"
+  return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "omarchy" / "omakinesis.json"
 
 
 def settings() -> dict:
