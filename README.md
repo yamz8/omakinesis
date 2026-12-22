@@ -14,7 +14,17 @@ omakinesis check
 
 `check` shows which camera is used and how well it sees you, in numbers: its picture rate, the light, and how often your face and hand were found. Run it first on a new computer or with a new camera, and send its output along with a report.
 
-Click the head in the bar to turn the camera on or off: outlined is off, filled means it is watching. Right-click it to switch grab on or off. It never starts by itself, and the camera turns off while the screen is locked. Pictures are measured in memory and never saved or sent. While it is on, no other app can use the camera it watches with, so turn it off before a video call with that camera.
+Click the mark in the bar, a window lifted off two waves, to turn the camera on or off: outlined is off, filled means it is watching, and without its waves it is on but sees nobody. Right-click it to switch grab on or off. It never starts by itself, and the camera turns off while the screen is locked. While it is on, no other app can use the camera it watches with, so turn it off before a video call with that camera.
+
+## Privacy
+
+Pictures are measured in memory and never saved or sent.
+
+The tracking is done by MediaPipe, a library from Google. It [reports to Google](https://developers.google.com/edge/mediapipe/solutions/privacy) how much and how fast it is used (not the pictures, by its own notice), and has no documented switch for that. So `omakinesis` runs it without a network: nothing it tries to report leaves the computer, and if the network can't be closed off, it does not start. Versions before 22 December 2026 did not do this.
+
+Only the guided `omakinesis test` writes measurements down, as numbers in `runs/` in this folder.
+
+## Settings
 
 Settings are in `~/.config/omarchy/omakinesis.json` and are read when it starts:
 
@@ -35,16 +45,20 @@ Needs Omarchy with its shell, Python 3 and `v4l2-ctl` (package `v4l-utils`).
 ```
 git clone https://github.com/yamz8/omakinesis ~/omakinesis
 cd ~/omakinesis
-python3 -m venv .venv
-.venv/bin/pip install mediapipe opencv-contrib-python
-mkdir models
+/usr/bin/python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+mkdir -p models ~/.local/bin ~/.config/omarchy/plugins
 curl -Lo models/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 curl -Lo models/gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
 ln -s ~/omakinesis/bin/omakinesis ~/.local/bin/omakinesis
 ln -s ~/omakinesis ~/.config/omarchy/plugins/yamz8.omakinesis
+omarchy-shell shell rescanPlugins
+sleep 2
 omarchy plugin enable yamz8.omakinesis
 omakinesis check
 ```
+
+After a system update that brings a new Python, make `.venv` again: remove the folder and repeat the `venv` and `pip` lines.
 
 ## What is outside this folder
 
