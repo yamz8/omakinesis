@@ -254,12 +254,13 @@ class Grab:
 
   USUAL = 0.1  # a hand's size at a laptop, for measurements that came without one
   GONE = 0.2   # seconds without a flying hand before it counts as thrown
+  LEAVE = 1.5  # hand sizes a second that are enough for a hand on its way out of the picture
 
   def __init__(self, arm=0.4, still=0.5, fresh=0.6, closed=1.05, opened=1.35, sure=0.1, lost=0.8, jump=1.5, speed=60.0,
-               cooldown=0.5, throw=7.0):
+               cooldown=0.5, throw=4.0):
     self.arm, self.still, self.fresh, self.closed, self.opened = arm, still, fresh, closed, opened
     self.sure, self.lost, self.jump, self.speed, self.cooldown = sure, lost, jump, speed, cooldown
-    self.throw = throw  # hand sizes a second: across the whole screen in half a second
+    self.throw = throw  # hand sizes a second. Real flicks were 3 to 6, and carried windows at most 2 when let go
     self._quiet_until = -1.0
     self.reset()
 
@@ -299,7 +300,7 @@ class Grab:
   def feed(self, s: Sample) -> str | None:
     if s.hand_x is None or s.reach is None or not self._same_hand(s):
       if self._seen is not None:
-        flying = self.holding and self._flying(self._seen)
+        flying = self.holding and (self._flying(self._seen) or self._left())
         # A thrown hand blurs or leaves the picture, and waiting for it would make the throw feel slow.
         if s.t - self._seen > (self.GONE if flying else self.lost if self.holding else self.fresh):
           return self._end(s.t, flying)
@@ -341,8 +342,8 @@ class Grab:
       self.armed, self._palm = True, s.t
     return None
 
-  def _flying(self, t) -> str:
-    """Which way the hand was thrown around this moment, or "" when it was only moving or already still."""
+  def _speed(self, t) -> float:
+    """The fastest the hand went sideways around this moment, in picture widths a second, or 0 when mostly up or down."""
     fastest = 0.0
     for i, (t1, x1, y1) in enumerate(self._trail):
       for t2, x2, y2 in self._trail[i + 1:]:
@@ -351,7 +352,20 @@ class Grab:
           if t - t2 <= 0.15 and abs(x2 - x1) > 1.5 * abs(y2 - y1):
             fastest = max(fastest, (x2 - x1) / (t2 - t1), key=abs)
           break
-    return "" if abs(fastest) < self.throw * (self._size or self.USUAL) else "right" if fastest > 0 else "left"
+    return fastest
+
+  def _flying(self, t) -> str:
+    """Which way the hand was thrown around this moment, or "" when it was only moving or already still."""
+    speed = self._speed(t)
+    return "" if abs(speed) < self.throw * self._size else "right" if speed > 0 else "left"
+
+  def _left(self) -> str:
+    """Which side of the picture a lost hand went out of. Near the edge only the slow beginning of a flick is seen."""
+    speed, x = self._speed(self._seen), self._at[0]
+    if abs(speed) < self.LEAVE * self._size:
+      return ""
+    out = x + speed * self.GONE
+    return "right" if out + self._size / 2 > 1 else "left" if out - self._size / 2 < 0 else ""
 
   def _end(self, t, thrown="") -> str | None:
     held = self.holding

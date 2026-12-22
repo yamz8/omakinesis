@@ -4,7 +4,7 @@ Work on the computer with movement, seen by the laptop camera. Each movement is 
 
 - **tilt** (on): tilt your head to switch workspaces, ear toward the right shoulder for the next one, left for the previous one. A ring fills while you hold the tilt; straighten up before it is full and nothing happens.
 - **grab** (off): hold up an open palm and a border closes around the active window. Close your hand to pick the window up and move it; the place where it would land is marked. Open your hand to put it down there. Taking the hand away also puts it down.
-  Let go in the middle of a quick sideways flick and the window is thrown: it goes to the next or previous workspace and you go with it, like a four-finger swipe on the touchpad.
+  Let go in the middle of a sideways flick, or let the flick take your hand out of the picture, and the window is thrown: it goes to the next or previous workspace and you go with it, like a four-finger swipe on the touchpad.
 
 ```
 omakinesis on | off | toggle | status

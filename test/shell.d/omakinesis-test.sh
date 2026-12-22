@@ -394,6 +394,12 @@ assert lets_go((.25, FIST, (.5, .8)), (.4, None, 0)) == ["throw-right"], "a thro
 assert lets_go((.25, FIST, (.5, .8)), (.4, FIST, .8), (.4, OPEN, .8)) == ["drop"], "fast, but at rest before letting go"
 assert lets_go((.8, FIST, (.5, .8)), (.4, OPEN, .8)) == ["drop"], "carrying at an ordinary speed"
 assert lets_go((.25, FIST, (.5, .8)), (.15, None, 0), (.6, FIST, .8)) == [], "a fast hand lost for a moment is still holding"
+CLOSE = dict(hand_size=.2)  # the user's own first throws: near the camera, and out of the picture before the hand opens
+def flick(a, b, *rows): return gesture((.6, OPEN | CLOSE, a), (.4, FIST | CLOSE, a), (.25, FIST | CLOSE, (a, b)), *rows)[0][1:]
+assert flick(.71, .86, (.5, None, 0)) == ["throw-right"] and flick(.29, .14, (.5, None, 0)) == ["throw-left"], "a hand that leaves the picture sideways throws"
+assert flick(.4, .55, (.5, None, 0), (.3, FIST | CLOSE, .6)) == [] and flick(.4, .55, (1.2, None, 0)) == ["drop"], "a hand lost in the middle of it does not"
+assert flick(.86, .71, (1.2, None, 0)) == ["drop"], "nor one on its way back in"
+assert flick(.4, .64, (.4, OPEN | CLOSE, .64)) == ["throw-right"], "a real flick is about five hand sizes a second"
 def fall():
   d = Grab(); gesture((.6, OPEN, .5), (.4, FIST, .5), d=d)
   return [e for i in range(20) if (e := d.feed(Sample(t=1 + i / 30, hand_x=.5 + .03 * min(i, 7), hand_y=.4 + .06 * min(i, 7), **(FIST if i < 7 else OPEN))))]
