@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# omarchy:summary=Switch workspaces with a head tilt and carry windows by hand, seen by the laptop camera
+# omarchy:summary=Switch workspaces with a head tilt and carry or throw windows by hand, seen by the laptop camera
 # omarchy:args=<on|off|toggle|status|tilt|grab|check|watch|test>
 
 set -euo pipefail
@@ -112,6 +112,7 @@ turn_on() {
   fi
   if enabled grab; then
     echo "Grab: hold up an open palm, close your hand, move the window, open your hand."
+    echo "Throw: flick a window sideways and let go, and it goes to the next workspace."
   fi
 }
 

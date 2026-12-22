@@ -88,7 +88,7 @@ class Live:
     self.still = []
     self.rate = 30.0
     self.seen = self.measured = 0.0
-    self.switches = self.cancelled = self.grabs = 0
+    self.switches = self.cancelled = self.grabs = self.throws = 0
 
   def skip(self) -> bool:
     """A still head needs 10 pictures a second, a moving one or a hand all of them, and an empty chair 3."""
@@ -125,17 +125,24 @@ class Live:
       self.tilt.center(statistics.median(rolls), statistics.median(yaws))
 
   def hand(self, s):
-    """An open palm, a closed hand that carries the active window, and an open hand that lets go."""
+    """An open palm, a closed hand that carries the active window, and an open hand that lets go or throws it."""
     event = self.grab.feed(s)
     if event == "grab" and not self.desktop.locked() and self.carry.lift():
       self.grabs += 1
       print("grab", flush=True)
+    elif event and event.startswith("throw") and self.carry.held:
+      self.state.show(hand="", box=None)
+      self.carry.throw(event.partition("-")[2])
+      self.throws += 1
+      print(event.replace("-", " "), flush=True)
     elif event == "drop":
       self.let_go()
     elif self.carry.held and not self.carry.move(*self.grab.move):
       self.let_go()  # the window was closed meanwhile
     hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
-    self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, grabs=self.grabs)
+    # Around the window that would be taken, and then around the place where it would land.
+    box = self.carry.place() if self.carry.held else self.carry.target() if hand else None
+    self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, grabs=self.grabs)
 
   def let_go(self):
     if self.carry and self.carry.held:
@@ -185,7 +192,7 @@ class Live:
       if self.grab:
         self.let_go()
         self.grab.reset()
-        self.state.show(hand="", palm=0)
+        self.state.show(hand="", palm=0, box=None)
 
   def look(self):
     with self.camera(self.options["camera"], hand=bool(self.grab)) as camera:
@@ -213,7 +220,7 @@ class Live:
   def run(self):
     began = self.clock()
     self.let_go()  # left behind when an earlier run was killed
-    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0)
+    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0, box=None)
     try:
       while True:
         if self.desktop.locked():
@@ -223,7 +230,7 @@ class Live:
           self.watch()
     finally:
       minutes = (self.clock() - began) / 60
-      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried", flush=True)
+      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown", flush=True)
 
 
 def run() -> int:
@@ -244,7 +251,7 @@ def run() -> int:
     subprocess.run(["omarchy-notification-send", "Camera control stopped", why])
     return 1
   finally:
-    state.show(phase="off", side="", progress=0, hand="", palm=0)
+    state.show(phase="off", side="", progress=0, hand="", palm=0, box=None)
 
 
 def clean() -> int:
@@ -254,6 +261,6 @@ def clean() -> int:
       step()
     except Exception as error:
       print(repr(error), flush=True)
-  State().show(phase="off", side="", progress=0, hand="", palm=0)
+  State().show(phase="off", side="", progress=0, hand="", palm=0, box=None)
   return 0
 

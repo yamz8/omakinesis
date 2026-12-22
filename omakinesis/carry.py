@@ -1,6 +1,7 @@
-"""Pick up the active window, carry it with the hand, and put it down."""
+"""Pick up the active window, carry it with the hand, and put it down or throw it to the next workspace."""
 
 import json
+import time
 
 from .track import read_json, runtime_folder, write_json
 
@@ -9,8 +10,11 @@ class Carry:
   SPAN = 3.5    # how many hand sizes the hand moves to cross the whole screen, about 35 cm
   LARGEST = 0.6  # of the screen; a larger tile shrinks while it is carried, or there would be nowhere to go
 
-  def __init__(self, desktop):
-    self.ask = desktop.ask
+  FLIGHT = 0.08  # seconds a thrown window gets to leave the screen before the workspace changes
+  FRAME = 0.03   # seconds until Hyprland has surely drawn once
+
+  def __init__(self, desktop, sleep=time.sleep):
+    self.ask, self.sleep = desktop.ask, sleep
     self.path = runtime_folder() / "held.json"  # so that a window still goes back if this program is killed
     self.held = read_json(self.path)
 
@@ -20,12 +24,28 @@ class Carry:
   def _window(self, action, values) -> bool:
     return self.ask(f'dispatch hl.dsp.window.{action}({{ window = "address:{self.held["address"]}", {values} }})') == "ok"
 
-  def lift(self) -> bool:
+  def _next(self):
+    """The window a grab would take, or None."""
     w = self._get("activewindow")
     # A special workspace, such as the scratchpad, has no number in some Hyprland versions and a negative one in others.
     if not w or w["fullscreen"] or w["pinned"] or w["grouped"] or w["workspace"].get("id", -1) < 0:
+      return None
+    return w
+
+  def _monitor(self, w):
+    return next(m for m in self._get("monitors") if m["id"] == w["monitor"])
+
+  def target(self):
+    """Where on its screen the window is that a grab would take: left, top, width, height."""
+    if w := self._next():
+      m = self._monitor(w)
+      return [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]]
+
+  def lift(self) -> bool:
+    w = self._next()
+    if not w:
       return False
-    m = next(m for m in self._get("monitors") if m["id"] == w["monitor"])
+    m = self._monitor(w)
     width, height = m["width"] / m["scale"], m["height"] / m["scale"]
     if m["transform"] % 2:
       width, height = height, width
@@ -36,7 +56,7 @@ class Carry:
       size = [int(min(size[0], (area[2] - area[0]) * self.LARGEST)), int(min(size[1], (area[3] - area[1]) * self.LARGEST))]
     center = [w["at"][i] + w["size"][i] / 2 for i in (0, 1)]
     self.held = dict(address=w["address"], floating=w["floating"], workspace=w["workspace"]["id"], area=area, size=size,
-                     start=center, center=center)
+                     start=center, center=center, screen=[m["x"], m["y"]])
     write_json(self.path, self.held)
     if not w["floating"]:
       self._window("float", 'action = "on"')
@@ -51,17 +71,49 @@ class Carry:
     h["center"] = [min(max(h["start"][0] + right * scale, x1), x2), min(max(h["start"][1] + down * scale, y1), y2)]
     return self._window("move", f'x = {round(h["center"][0] - h["size"][0] / 2)}, y = {round(h["center"][1] - h["size"][1] / 2)}')
 
-  def _side(self, tiles) -> str:
-    """The nearest edge of the nearest tile, which may be across a gap: that is where the window goes."""
-    x, y = self.held["center"]
+  def _landing(self):
+    """The tile nearest to the window, which may be across a gap, and the nearest side of it: that is where the
+    window goes. None on another workspace, and in a layout that decides for itself."""
+    h = self.held
+    here = self._get("activeworkspace")
+    if here.get("id") != h["workspace"] or here.get("tiledLayout", "dwindle") != "dwindle":
+      return None
+    tiles = [w for w in self._get("clients") if w["workspace"].get("id") == h["workspace"]
+             and not w["floating"] and w["address"] != h["address"]]
+    if not tiles:
+      return None, ""
+    x, y = h["center"]
     def places(t):
       return (x - t["at"][0]) / t["size"][0], (y - t["at"][1]) / t["size"][1]
     def outside(t):
       return sum(max(0, -part, part - 1) * size for part, size in zip(places(t), t["size"]))
-    if not tiles:
-      return ""
-    across, down = places(min(tiles, key=outside))
-    return min((across, "l"), (1 - across, "r"), (down, "u"), (1 - down, "d"))[1]
+    tile = min(tiles, key=outside)
+    across, down = places(tile)
+    return tile, min((across, "l"), (1 - across, "r"), (down, "u"), (1 - down, "d"))[1]
+
+  def _option(self, name) -> int:
+    value = self._get(f"getoption {name}")
+    return int(value["int"] if "int" in value else value["css"].split()[0])
+
+  def place(self):
+    """Where on its screen the window would land now: left, top, width, height. None when that isn't known."""
+    h = self.held
+    if h["floating"] or not (landing := self._landing()):
+      return None
+    tile, side = landing
+    border = self._option("general:border_size")
+    if not tile:
+      edge = self._option("general:gaps_out") + border
+      x1, y1, x2, y2 = h["area"]
+      box = [x1 + edge, y1 + edge, x2 - x1 - 2 * edge, y2 - y1 - 2 * edge]
+    else:
+      box = [*tile["at"], *tile["size"]]
+      axis = 0 if side in "lr" else 1
+      half = (box[axis + 2] - 2 * (self._option("general:gaps_in") + border)) / 2
+      if side in "rd":
+        box[axis] += box[axis + 2] - half
+      box[axis + 2] = half
+    return [round(box[0] - h["screen"][0]), round(box[1] - h["screen"][1]), round(box[2]), round(box[3])]
 
   def drop(self):
     h = self.held
@@ -84,8 +136,37 @@ class Carry:
     h = self.held
     if self._get("activeworkspace").get("id") != h["workspace"]:
       return
-    tiles = [w for w in self._get("clients") if w["workspace"].get("id") == h["workspace"]
-             and not w["floating"] and w["address"] != h["address"]]
-    self.ask(f'dispatch hl.dsp.cursor.move({{ x = {round(h["center"][0])}, y = {round(h["center"][1])} }})')
-    if side := self._side(tiles):
-      self.ask(f'dispatch hl.dsp.layout("preselect {side}")')
+    # The last pixel, because the one after it is already the next screen.
+    x, y = (min(round(at), end - 1) for at, end in zip(h["center"], h["area"][2:]))
+    self.ask(f"dispatch hl.dsp.cursor.move({{ x = {int(x)}, y = {int(y)} }})")
+    landing = self._landing()
+    if landing and landing[1]:
+      self.ask(f'dispatch hl.dsp.layout("preselect {landing[1]}")')
+
+  def _beside(self, side):
+    """Just off that side of the screen."""
+    h = self.held
+    left = h["area"][0] - h["size"][0] - 20 if side == "left" else h["area"][2] + 20
+    self._window("move", f'x = {round(left)}, y = {round(h["center"][1] - h["size"][1] / 2)}')
+
+  def throw(self, side):
+    """The window leaves over that side of the screen, and comes in from the other side of the next workspace there."""
+    h = self.held
+    other = "left" if side == "right" else "right"
+    self._beside(side)
+    self.sleep(self.FLIGHT)
+    self._window("move", f'workspace = "r{"+1" if side == "right" else "-1"}"')
+    here = self._get("activeworkspace").get("id")
+    entered = other if here != h["workspace"] else side  # there is nothing before the first workspace
+    if entered == other:
+      # Without this it would fly back across the whole screen on its way to the other side.
+      self._window("set_prop", 'prop = "no_anim", value = "1"')
+      self._beside(other)
+      self.sleep(self.FRAME)
+      self._window("set_prop", 'prop = "no_anim", value = "unset"')
+    h["workspace"] = here
+    h["center"] = h["start"] if h["floating"] else [h["area"][0 if entered == "left" else 2], h["center"][1]]
+    write_json(self.path, h)
+    if h["floating"]:
+      self.move(0, 0)
+    self.drop()

@@ -3,7 +3,8 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-PYTHONPATH="$ROOT" /usr/bin/python3 - <<'PY'
+cd "$ROOT"  # Python looks for modules in the current folder first
+/usr/bin/python3 - <<'PY'
 import random
 from types import SimpleNamespace as P
 from omakinesis.decide import PalmSwipe, Sample, Tilt, Turn
@@ -172,6 +173,11 @@ RANGE = {"gain": (1, 8), "exposure_time_absolute": (10, 626), "auto_exposure": (
 state, room, calls = dict(OWN), {"dark": True, "delay": .06}, []
 there = [F("/dev/video0", "Laptop Cam", "a", False, color)]
 
+class time:  # a clock that only the pretend camera moves
+  now = 1000.0
+  def monotonic(): return time.now
+  def sleep(seconds): time.now += seconds + 1e-5
+track.time = time
 class Capture:
   def __init__(self, *_): calls.append("open")
   def isOpened(self): return True
@@ -381,6 +387,18 @@ for i in range(90):
   d.feed(Sample(t=.8 + i / 30, hand_x=.5 + rng.gauss(0, .003), hand_y=.4, **FIST)); shaky.append(d.move[0])
 assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .03, "a hand held still gives a still window"
 
+# Throwing: letting go while the hand still flies sideways.
+lets_go = lambda *rows: gesture((.6, OPEN, .5), (.4, FIST, .5), *rows)[0][1:]
+assert lets_go((.25, FIST, (.5, .8)), (.4, OPEN, .8)) == ["throw-right"] and lets_go((.25, FIST, (.5, .2)), (.4, OPEN, .2)) == ["throw-left"]
+assert lets_go((.25, FIST, (.5, .8)), (.4, None, 0)) == ["throw-right"], "a thrown hand often leaves the picture"
+assert lets_go((.25, FIST, (.5, .8)), (.4, FIST, .8), (.4, OPEN, .8)) == ["drop"], "fast, but at rest before letting go"
+assert lets_go((.8, FIST, (.5, .8)), (.4, OPEN, .8)) == ["drop"], "carrying at an ordinary speed"
+assert lets_go((.25, FIST, (.5, .8)), (.15, None, 0), (.6, FIST, .8)) == [], "a fast hand lost for a moment is still holding"
+def fall():
+  d = Grab(); gesture((.6, OPEN, .5), (.4, FIST, .5), d=d)
+  return [e for i in range(20) if (e := d.feed(Sample(t=1 + i / 30, hand_x=.5 + .03 * min(i, 7), hand_y=.4 + .06 * min(i, 7), **(FIST if i < 7 else OPEN))))]
+assert fall() == ["drop"], "taking the hand down is not a throw"
+
 # Carrying, with a pretend Hyprland that tiles what is put down.
 from omakinesis.carry import Carry
 class Hypr:
@@ -388,12 +406,16 @@ class Hypr:
     self.window = dict(address="0xa", at=[600, 30], size=[600, 640], floating=False, fullscreen=0, pinned=False, grouped=[], workspace=dict(id=1), monitor=0) | window
     self.other = dict(self.window, address="0xb", at=[0, 30], size=[1200, 640], floating=False)
     self.hidden = dict(self.window, address="0xc", workspace=dict(name="special:agent"))  # as Hyprland 0.57 lists it: no number
-    self.said, self.here = [], 1
+    self.said, self.here, self.layout = [], 1, "dwindle"
   def ask(self, command):
+    if command.startswith("j/getoption"):
+      return json.dumps(dict(int=2) if "border" in command else dict(css="10 10 10 10" if "gaps_out" in command else "5 5 5 5"))
     if command.startswith("j/"):
-      return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here), "j/clients": [self.hidden, self.window, self.other],
+      return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here, tiledLayout=self.layout), "j/clients": [self.hidden, self.window, self.other],
         "j/monitors": [dict(id=0, x=0, y=0, width=1920, height=1080, scale=1.6, transform=0, reserved=[0, 26, 0, 0])]}[command])
     self.said.append(command.removeprefix("dispatch hl.dsp."))
+    if 'workspace = "r' in command:
+      self.here = max(1, self.here + (1 if "r+1" in command else -1))
     return "ok"
 def carry(right, down, **window):
   h = Hypr(**window); c = Carry(h)
@@ -414,6 +436,35 @@ h = Hypr(); c = Carry(h); c.lift(); c.held["area"] = None; real = h.ask
 h.ask = lambda command: real(command) if "clients" not in command else "{"
 c.drop()
 assert '"off"' in h.said[-1] and not c.path.exists(), "a window still goes back when its place can't be worked out"
+# What the border is drawn around: the window that would be taken, then the place where it would land.
+h = Hypr(at=[2520, 30]); assert Carry(h).target() == [2520, 30, 600, 640]
+assert Carry(Hypr(fullscreen=2)).target() is None
+def place(right, down, **window):
+  h = Hypr(**window); h.layout = layout; c = Carry(h); c.lift(); c.move(right, down); at = c.place(); c.drop()
+  return at
+layout = "dwindle"
+assert place(-3, 0) == [0, 30, 593, 640] and place(.5, 0) == [607, 30, 593, 640]
+assert place(-1, -2) == [0, 30, 1200, 313] and place(-1, 2) == [0, 357, 1200, 313]
+assert place(-3, 0, floating=True) is None, "a floating window lands where it is"
+layout = "scrolling"
+assert place(-3, 0) is None, "no promise where another layout decides"
+
+# A throw goes to the next workspace, and the window comes in from the side where it left the last one.
+def throw(side, here=1, **window):
+  h = Hypr(**window); h.here = h.window["workspace"]["id"] = here; h.other["workspace"] = h.window["workspace"]
+  c = Carry(h, sleep=lambda s: None); c.lift(); h.said.clear(); c.throw(side)
+  assert not c.path.exists() and c.held is None
+  if h.here != here: assert h.said.index('window.set_prop({ window = "address:0xa", prop = "no_anim", value = "unset" })') < len(h.said) - 1, "it can move again"
+  return h, h.said
+h, said = throw("right")
+assert h.here == 2 and any("cursor.move({ x = 0," in x for x in said) and said[-1].endswith('action = "off" })'), said
+h, said = throw("left", 3)
+assert h.here == 2 and any("cursor.move({ x = 1199," in x for x in said), "1200 is already the next screen"
+h, said = throw("left")
+assert h.here == 1 and any("cursor.move({ x = 0," in x for x in said) and not any("no_anim" in x for x in said), "nothing is before the first workspace"
+h, said = throw("right", floating=True, at=[300, 200], size=[400, 300])
+assert h.here == 2 and said[-1] == 'window.move({ window = "address:0xa", x = 300, y = 200 })', "a floating window has the same place there"
+
 h = Hypr()
 Carry(h).lift(); h.said.clear(); Carry(h).drop()
 assert '"off"' in h.said[-1], "a killed run's window is put down by the next"
@@ -443,6 +494,9 @@ class Arms:
     if now[0] - l0[0].seen > 5: seen_away.append(now[0])
     return True
   def drop(self): self.held = None; self.did.append("drop")
+  def throw(self, side): self.held = None; self.did.append(side); boxes.append(live.State.last["box"])
+  def target(self): return [1, 1, 1, 1]
+  def place(self): return [2, 2, 2, 2]
 seen_away, l0 = [], [None]
 def reach(segments, desktop=None, **options):
   now[0] = 100.0
@@ -461,6 +515,16 @@ assert l.carry.did == ["lift", "drop"] and abs(l.carry.last[0] - 2) < .2 and ste
 assert (True, False) in Hand.looked and (False, True) in Hand.looked, "each model rests when it is not needed"
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (12, 3, FIST, .5), (.5, 3, OPEN, .5)])
 assert l.carry.did == ["lift", "drop"] and seen_away == [], "carrying for long does not look like an empty chair"
+shown, real = [], live.State.show
+def show(self, **changes):
+  real(self, **changes); live.State.last = self.now
+  if (now := (self.now.get("hand"), self.now.get("box"))) != (shown or [None])[-1]: shown.append(now)
+live.State.show, boxes = show, []
+l, _ = reach(grabbing())
+assert [x for x in shown if x[0]] == [("palm", [1] * 4), ("ready", [1] * 4), ("holding", [2] * 4)] and shown[-1] == ("", None), shown
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (.5, 3, FIST, .5), (.25, 3, FIST, (.5, .8)), (.5, 3, OPEN, .8), (1, 3, None, 0)])
+assert l.carry.did == ["lift", "right"] and l.throws == 1 and boxes == [None], "the landing place is gone while the window flies"
+live.State.show = real
 l, steps = reach(grabbing(25))
 assert l.carry.did == ["lift", "drop"] and steps == [], "leaning while carrying is not a tilt"
 assert reach([(4, 3, None, 0), (1.2, 23, None, 0), (1, 3, None, 0)])[1] == ["+1"], "the tilt still works next to it"

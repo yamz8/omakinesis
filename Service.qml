@@ -7,7 +7,8 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Follows what omakinesis writes about itself, and draws the ring that fills while a tilt or an open palm is held.
+// Follows what omakinesis writes about itself. An open palm draws a border around the window it would take, a closed
+// hand shows where that window would land, and a ring fills while a tilt is held.
 Item {
   id: root
 
@@ -22,6 +23,8 @@ Item {
   readonly property bool tilting: side !== "" || done
   property string hand: ""  // palm, ready or holding
   property real palm: 0
+  property var box: null  // the window or the landing place: left, top, width, height
+  readonly property bool boxed: hand !== "" && box !== null
   readonly property bool showing: tilting || hand !== ""
   // The disc fades out after the hand is gone, so it keeps showing what it showed last.
   property string shownHand: ""
@@ -42,7 +45,11 @@ Item {
     }
     side = nextSide
     palm = Number(next.palm) || 0
-    hand = ["palm", "ready", "holding"].indexOf(next.hand) >= 0 ? next.hand : ""
+    var nextHand = ["palm", "ready", "holding"].indexOf(next.hand) >= 0 ? next.hand : ""
+    // Only from one landing place to another. A new border is where it belongs at once.
+    frame.gliding = nextHand === "holding" && hand === "holding" && box !== null
+    box = Array.isArray(next.box) && next.box.length === 4 ? next.box : null
+    hand = nextHand
   }
   property string shownSide: "right"
 
@@ -55,14 +62,14 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: root.apply(text())
-    onLoadFailed: { root.phase = "off"; root.side = ""; root.hand = "" }
+    onLoadFailed: { root.phase = "off"; root.side = ""; root.hand = ""; root.box = null }
   }
 
   IpcHandler {
     target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
     function refresh(): string { file.reload(); return "ok" }
-    function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, shown: root.showing }) }
+    function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
   }
 
   OverlayWindow {
@@ -72,8 +79,58 @@ Item {
     WlrLayershell.namespace: "omakinesis"
     mask: Region {}
 
+    Item {
+      id: frame
+      property bool gliding: false
+      readonly property bool landing: root.hand === "holding"
+      readonly property real line: Style.space(3)
+      // How much of the border is there: it grows from the corners and closes when the palm has been held.
+      property real closed: root.hand === "palm" ? root.palm : root.hand === "" ? 0 : 1
+      Behavior on closed { enabled: root.hand === "palm"; NumberAnimation { duration: Style.duration(60) } }
+      visible: root.boxed
+      x: root.box ? root.box[0] - line : 0
+      y: root.box ? root.box[1] - line : 0
+      width: root.box ? root.box[2] + 2 * line : 0
+      height: root.box ? root.box[3] + 2 * line : 0
+      Behavior on x { enabled: frame.gliding; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      Behavior on y { enabled: frame.gliding; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      Behavior on width { enabled: frame.gliding; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      Behavior on height { enabled: frame.gliding; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+
+      Rectangle {
+        anchors.fill: parent
+        color: Util.alpha(Commons.Color.accent, frame.landing ? 0.18 : 0)
+      }
+      Repeater {
+        model: 4
+        Item {
+          id: corner
+          required property int index
+          readonly property bool atRight: index % 2 === 1
+          readonly property bool atBottom: index > 1
+          anchors.fill: parent
+          Rectangle {
+            color: Commons.Color.accent
+            width: parent.width / 2 * frame.closed
+            height: frame.line
+            x: corner.atRight ? parent.width - width : 0
+            y: corner.atBottom ? parent.height - height : 0
+          }
+          Rectangle {
+            color: Commons.Color.accent
+            width: frame.line
+            height: parent.height / 2 * frame.closed
+            x: corner.atRight ? parent.width - width : 0
+            y: corner.atBottom ? parent.height - height : 0
+          }
+        }
+      }
+    }
+
     Rectangle {
       id: disc
+      // For a tilt, and for a hand when there is no window to draw around.
+      visible: !root.boxed
       readonly property real line: Style.space(6)
       width: Style.space(96)
       height: width
