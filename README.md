@@ -3,8 +3,8 @@
 Work on the computer with movement, seen by the laptop camera. Each movement is an option of its own:
 
 - **tilt** (on): tilt your head to switch workspaces, ear toward the right shoulder for the next one, left for the previous one. A ring fills while you hold the tilt; straighten up before it is full and nothing happens.
-- **grab** (off): hold up an open palm and a border closes around the active window. Close your hand to pick the window up and move it; the place where it would land is marked. Open your hand to put it down there. Taking the hand away also puts it down.
-  Let go in the middle of a sideways flick, or let the flick take your hand out of the picture, and the window is thrown: it goes to the next or previous workspace and you go with it, like a four-finger swipe on the touchpad.
+- **grab** (off): hold up an open palm and a border closes around the active window. Move your open hand and the border goes along to the window you point at. Close your hand to pick that window up and move it; the place where it would land is marked. Open your hand to put it down there. Taking the hand away also puts it down.
+  Push the window past the left or right edge of the screen, or flick it there, and a bar with an arrow shows up: open your hand and the window goes to the workspace on that side, and you go with it, like a four-finger swipe on the touchpad. Let go without an arrow and it stays on this one.
   Use both hands to change its size: hold them up open until the border closes, then close them to take the window by its two sides. Pull apart and it grows while its neighbours make room; all the way is full screen. Push together and it shrinks, or comes back from full screen. Open your hands and it stays like that.
 
 Learn them with `omakinesis learn`, about three minutes: it takes one movement at a time, on windows that are only there for it, shows what to do next and your hands as the camera sees them, and says why something did not work. Enter skips a step, Escape stops it.

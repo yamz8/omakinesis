@@ -169,10 +169,16 @@ Item {
     if (goal === "seen") return { hands: [{ x: 0.5, y: 0.5, fold: 0 }], ready: true }
     if (goal === "drop" || goal.indexOf("throw") === 0) {
       var side = goal === "throw left" ? -1 : 1, away = goal !== "drop"
-      fold -= away ? go(0.56, 0.62) : go(0.8, 0.88)
-      var x = 0.5 - side * 0.2 + side * 0.4 * (away ? go(0.42, 0.62) : go(0.4, 0.74))
-      box.x = away && t > 0.58 ? x + side * go(0.58, 0.8) : x
-      return { hands: [{ x: x, y: 0.55, fold: fold }], box: box, ready: t > 0.2, held: fold > 0.5 || away && t > 0.5 }
+      fold -= go(0.8, 0.88)
+      var x = 0.5 - side * 0.2 + side * (away ? 0.55 : 0.4) * (away ? go(0.4, 0.62) : go(0.4, 0.74))
+      box.x = away ? x + side * 0.6 * go(0.84, 0.96) : x
+      return { hands: [{ x: x, y: 0.55, fold: fold }], box: box, ready: t > 0.2, held: fold > 0.5 || away && t > 0.5, way: away && t > 0.55 && t < 0.96 ? side : 0 }
+    }
+    if (goal.indexOf("pick") === 0) {
+      // From another window to the one that is asked for.
+      var to = [0.2, 0.5, 0.8][Number(goal.slice(-1)) - 1], from = to > 0.5 ? 0.2 : 0.8, at = from + (to - from) * go(0.3, 0.62)
+      var near = [0.2, 0.5, 0.8].reduce((a, b) => Math.abs(b - at) < Math.abs(a - at) ? b : a)
+      return { hands: [{ x: at, y: 0.62, fold: go(0.76, 0.84) }], windows: [0.2, 0.5, 0.8], box: { x: near, y: 0.5, w: 0.26, h: 0.6 }, ready: true, held: t > 0.8 }
     }
     if (goal.indexOf("tilt") === 0) return { degrees: (goal === "tilt left" ? -1 : 1) * 24 * (go(0.15, 0.35) - go(0.86, 0.98)), full: t < 0.86 ? go(0.35, 0.78) : 0 }
     var apart = goal === "bigger" || goal === "full screen", whole = goal.indexOf("full screen") >= 0
@@ -242,6 +248,16 @@ Item {
           // Without motion, the moment that says most.
           var e = root.example(root.goal, Style.reduceMotion ? 0.7 : t), size = height * 0.2
           if (e.degrees !== undefined) return root.drawHead(ctx, width, height, e.degrees, e.full, root.ink)
+          for (var other of e.windows || []) {
+            ctx.strokeStyle = Util.alpha(root.ink, 0.25)
+            ctx.lineWidth = 1
+            ctx.strokeRect((other - 0.13) * width, 0.2 * height, 0.26 * width, 0.6 * height)
+          }
+          if (e.way) {
+            var bar = width * 0.08
+            ctx.fillStyle = Util.alpha(root.accent, 0.9)
+            ctx.fillRect(e.way > 0 ? width - bar : 0, 0, bar, height)
+          }
           if (e.box) {
             var b = e.box, w = b.w * width, h = b.h * height
             ctx.fillStyle = Util.alpha(root.accent, e.held ? 0.2 : 0.05)

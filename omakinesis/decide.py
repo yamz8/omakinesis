@@ -246,8 +246,8 @@ class Steady:
 
 
 class Grab:
-  """An open palm held still arms it, closing the hand grabs, and opening it or taking it away drops. A hand that was
-  still flying sideways when it let go throws.
+  """An open palm held still arms it, closing the hand grabs, and opening it or taking it away drops. It throws when
+  the hand flicked sideways just before, or when the window was pushed over the edge (`over`, from whoever carries it).
 
   On photos of people the fingertips are under 1.0 palm lengths from the wrist in a fist, and over 1.4 in an open
   hand. A pinch was measured too, and overlaps with both.
@@ -256,19 +256,21 @@ class Grab:
   USUAL = 0.1  # a hand's size at a laptop, for measurements that came without one
   NEAR = 0.115  # a larger hand still crosses the screen in two fifths of the picture: more, and it would leave it
   GONE = 0.2   # seconds without a flying hand before it counts as thrown
+  FLICK = 0.4  # seconds that a flick still counts: people stop their hand before they open it
   LEAVE = 1.5  # hand sizes a second that are enough for a hand on its way out of the picture
 
   def __init__(self, arm=0.4, still=0.5, fresh=0.6, closed=1.05, opened=1.35, sure=0.1, lost=0.8, jump=1.5, speed=60.0,
-               cooldown=0.5, throw=4.0):
+               cooldown=0.5, throw=5.0):
     self.arm, self.still, self.fresh, self.closed, self.opened = arm, still, fresh, closed, opened
     self.sure, self.lost, self.jump, self.speed, self.cooldown = sure, lost, jump, speed, cooldown
-    self.throw = throw  # hand sizes a second. Real flicks were 3 to 6, and carried windows at most 2 when let go
+    self.throw = throw  # hand sizes of at most NEAR a second. Real flicks were 5.6 to 9, and carried windows at most 4.4
     self._quiet_until = -1.0
     self.reset()
 
   def reset(self):
     self._trail = []
     self.armed = self.holding = False
+    self.flying = self.over = ""  # left or right, where letting go now would throw it
     self.progress = 0.0
     self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in hand sizes of at most NEAR
     self._size = None
@@ -308,7 +310,7 @@ class Grab:
   def feed(self, s: Sample) -> str | None:
     if s.hand_x is None or s.reach is None or not self._same_hand(s):
       if self._seen is not None:
-        flying = self.holding and (self._flying(self._seen) or self._left())
+        flying = self.holding and (self._flying(self._seen) or self._left() or self.over)
         # A thrown hand blurs or leaves the picture, and waiting for it would make the throw feel slow.
         if s.t - self._seen > (self.GONE if flying else self.lost if self.holding else self.fresh):
           return self._end(s.t, flying)
@@ -323,7 +325,8 @@ class Grab:
     if self.holding:
       self._trail = [p for p in self._trail if s.t - p[0] <= 0.6] + [(s.t, *here)]
       if self._lasted(s.t, s.palm or s.reach > self.opened):
-        return self._end(s.t, self._flying(self._turning))
+        return self._end(s.t, self._flying(self._turning) or self.over)
+      self.flying = self._flying(s.t)
       # An opening hand shifts a little, and that must not nudge the window.
       if s.reach < (self.closed + self.opened) / 2:
         self.move = tuple((f.feed(s.t, x) - a) / min(self._size, self.NEAR) for f, x, a in zip(self._filters, here, self._start))
@@ -357,7 +360,8 @@ class Grab:
       for t2, x2, y2 in self._trail[i + 1:]:
         # Over a tenth of a second, because from one picture to the next the measurement trembles.
         if t2 - t1 >= 0.09:
-          if t - t2 <= 0.15 and abs(x2 - x1) > 1.5 * abs(y2 - y1):
+          # What it does after it opened, such as going down to the table, is no flick.
+          if -0.03 <= t - t2 <= self.FLICK and abs(x2 - x1) > 1.5 * abs(y2 - y1):
             fastest = max(fastest, (x2 - x1) / (t2 - t1), key=abs)
           break
     return fastest
@@ -365,7 +369,7 @@ class Grab:
   def _flying(self, t) -> str:
     """Which way the hand was thrown around this moment, or "" when it was only moving or already still."""
     speed = self._speed(t)
-    return "" if abs(speed) < self.throw * self._size else "right" if speed > 0 else "left"
+    return "" if abs(speed) < self.throw * min(self._size, self.NEAR) else "right" if speed > 0 else "left"
 
   def _left(self) -> str:
     """Which side of the picture a lost hand went out of. Near the edge only the slow beginning of a flick is seen."""
@@ -381,6 +385,22 @@ class Grab:
     if held:
       self._quiet_until = t + self.cooldown
     return None if not held else f"throw-{thrown}" if thrown else "drop"
+
+
+class Point:
+  """How far open hands moved since the last picture, in hand sizes of at most NEAR, to point at a window with."""
+
+  def __init__(self):
+    self._who = self._seen = self._at = None
+
+  def feed(self, t, who, x, y, size) -> tuple[float, float]:
+    """`who` is one hand or both. Nothing has moved yet when that changed, or after a while without."""
+    if who != self._who or t - self._seen > 0.4:
+      self._who, self._at, self._filters = who, None, (Steady(), Steady())
+    self._seen = t
+    now = [f.feed(t, v) for f, v in zip(self._filters, (x, y))]
+    then, self._at = self._at or now, now
+    return tuple((a - b) / min(size or Grab.USUAL, Grab.NEAR) for a, b in zip(now, then))
 
 
 class Stretch:

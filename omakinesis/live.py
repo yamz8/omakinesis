@@ -11,7 +11,7 @@ import time
 import traceback
 
 from .carry import Carry
-from .decide import Grab, Sample, Stretch, Tilt
+from .decide import Grab, Point, Sample, Stretch, Tilt
 from .track import SLOW, Camera, read_json, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
@@ -87,7 +87,7 @@ class Live:
     self.camera, self.clock, self.sleep = camera, clock, sleep
     self.tilt = None
     self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
-    self.stretch = Stretch()
+    self.stretch, self.pointing, self.pointed = Stretch(), Point(), -1.0
     self.looked = self.paired = self.opened = -1.0
     self.still = []
     self.rate = 30.0
@@ -164,12 +164,19 @@ class Live:
     if self.carry.sides and (not self.carry.pull(self.stretch.pull) or event == "release"):
       self.let_go_of_sides()
     busy = self.stretch.interested
+    if self.stretch.armed and s.other and min(s.reach or 0, s.other[4]) > Stretch.OPENED:
+      # What both do together: pulling apart doesn't move the middle between them.
+      self.point(s.t, "both", (s.hand_x + s.other[0]) / 2, ((s.hand_y or 0) + (s.other[1] or 0)) / 2, s.hand_size)
     if busy or event:
       self.grab.reset()
       hand = "spread" if self.stretch.holding else "ready" if self.stretch.armed else "palm" if busy else ""
       box = self.carry.around() if hand else None
-      self.state.show(hand=hand if box else "", palm=round(self.stretch.progress, 1) if hand == "palm" else 0, box=box)
+      self.state.show(hand=hand if box else "", palm=round(self.stretch.progress, 1) if hand == "palm" else 0, box=box, way="")
     return busy or bool(event)
+
+  def point(self, t, who, x, y, size):
+    self.pointed = t
+    self.carry.point(*self.pointing.feed(t, who, x, y, size))
 
   def let_go_of_sides(self):
     self.stretch.reset()
@@ -184,12 +191,19 @@ class Live:
       self.paired = s.t
     if self.both(s):
       return
+    if self.carry.held:
+      self.grab.over = self.carry.over()
     event = self.grab.feed(s)
+    # A hand that is closing shifts a little, and that must not change the window.
+    if self.grab.armed and not self.grab.holding and s.hand_x is not None and (s.reach or 0) > self.grab.opened:
+      self.point(s.t, "one", s.hand_x, s.hand_y or 0, s.hand_size)
+    elif not self.carry.held and s.t - self.pointed > 0.8:
+      self.carry.forget()
     if event == "grab" and not self.desktop.locked() and self.carry.lift():
       self.grabs += 1
       self.did("grab")
     elif event and event.startswith("throw") and self.carry.held:
-      self.state.show(hand="", box=None)
+      self.state.show(hand="", box=None, way="")
       self.carry.throw(event.partition("-")[2])
       self.throws += 1
       self.did(event.replace("-", " "))
@@ -199,8 +213,9 @@ class Live:
       self.let_go()  # the window was closed meanwhile
     hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
     # Around the window that would be taken, and then around the place where it would land.
-    box = self.carry.place() if self.carry.held else None if not hand else self.carry.around() if s.t - self.paired < 1 else self.carry.target()
-    self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, grabs=self.grabs)
+    way = self.carry.over() or self.carry.leads(self.grab.flying) if self.carry.held else ""
+    box = self.carry.edge(way) if way else self.carry.place() if self.carry.held else None if not hand else self.carry.around() if s.t - self.paired < 1 else self.carry.target()
+    self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, way=way, grabs=self.grabs)
 
   def let_go(self):
     if self.carry and self.carry.held:
@@ -251,7 +266,7 @@ class Live:
         self.let_go()
         self.grab.reset()
         self.let_go_of_sides()
-        self.state.show(hand="", palm=0, box=None)
+        self.state.show(hand="", palm=0, box=None, way="")
 
   def aim(self, camera, s):
     """What to look for in the next picture."""
@@ -284,7 +299,7 @@ class Live:
   def run(self):
     began = self.clock()
     self.let_go()  # left behind when an earlier run was killed
-    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0, box=None)
+    self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0, box=None, way="")
     try:
       while True:
         if self.desktop.locked():
@@ -322,7 +337,7 @@ def run(practice=None, stay=True) -> int:
     subprocess.run(["omarchy-notification-send", "Camera control stopped", why])
     return 1
   finally:
-    state.show(phase="off", side="", progress=0, hand="", palm=0, box=None)
+    state.show(phase="off", side="", progress=0, hand="", palm=0, box=None, way="")
 
 
 def end_practice():
@@ -341,6 +356,6 @@ def clean() -> int:
       step()
     except Exception as error:
       print(repr(error), flush=True)
-  State().show(phase="off", side="", progress=0, hand="", palm=0, box=None)
+  State().show(phase="off", side="", progress=0, hand="", palm=0, box=None, way="")
   return 0
 

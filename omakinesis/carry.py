@@ -14,6 +14,9 @@ class Carry:
   FLIGHT = 0.08  # seconds a thrown window gets to leave the screen before the workspace changes
   FRAME = 0.03   # seconds until Hyprland has surely drawn once
   EDGE = 6       # pixels that keep the border of a whole screen on the screen
+  LOOSE = 0.3    # hand sizes that a closed hand moves before the window comes loose: until then it was only chosen
+  NEXT = 0.05    # of the screen, that a pointing hand is out of a window before it is the turn of the next one
+  OVER = 0.05    # of the screen, that the middle of a window is pushed past the edge to go to the next workspace
   SMALLEST = 0.4  # of its size, for a window that both hands push together
   LEAST = 0.12    # of the screen, that every neighbour of a stretched window keeps
   WIDEST = 0.8    # of the screen, for one they pull apart; more would crush its neighbours, and full screen comes next
@@ -22,7 +25,9 @@ class Carry:
     self.ask, self.sleep = desktop.ask, sleep
     self.path = runtime_folder() / "held.json"  # so that a window still goes back if this program is killed
     self.held = read_json(self.path)
+    self.loose = bool(self.held)  # whether it left its place
     self.sides = None  # the window that both hands hold
+    self.chosen = self.pointer = None  # the window that open hands point at, and where on the desktop that is
 
   def _get(self, what):
     return json.loads(self.ask(f"j/{what}"))
@@ -30,9 +35,51 @@ class Carry:
   def _window(self, action, values) -> bool:
     return self.ask(f'dispatch hl.dsp.window.{action}({{ window = "address:{self.held["address"]}", {values} }})') == "ok"
 
+  def _pointed(self):
+    """The window that open hands point at, or else the active one."""
+    w = self._get("activewindow")
+    if self.chosen and w and w["address"] != self.chosen:
+      w = next((x for x in self._get("clients") if x["address"] == self.chosen and x["workspace"].get("id") == w["workspace"].get("id")), w)
+    return w
+
+  def point(self, right, down):
+    """Open hands moved this far: on to the next window, when they came to one."""
+    w = self._pointed()
+    if not w or w["fullscreen"] or w["workspace"].get("id", -1) < 0:
+      return
+    x1, y1, x2, y2 = self._area(self._monitor(w))
+    # From the middle of the active window, and as far as a window would be carried by the same movement.
+    x, y = self.pointer or [w["at"][i] + w["size"][i] / 2 for i in (0, 1)]
+    scale = (x2 - x1) / self.SPAN
+    self.pointer = x, y = min(max(x + right * scale, x1), x2), min(max(y + down * scale, y1), y2)
+
+    def outside(c):
+      return max(max(c["at"][i] - p, p - c["at"][i] - c["size"][i], 0) for i, p in enumerate((x, y)))
+
+    if w["floating"] and not outside(w):
+      return
+    others = [c for c in self._get("clients") if c["workspace"].get("id") == w["workspace"]["id"] and c["address"] != w["address"]
+              and not c.get("hidden") and not c["pinned"] and not c["grouped"]]
+    if above := [c for c in others if c["floating"] and not outside(c)]:
+      self.chosen = min(above, key=lambda c: c.get("focusHistoryID", 0))["address"]
+    elif tiles := [c for c in others if not c["floating"]]:
+      # The nearest, since the edge of the screen and the gaps belong to none.
+      tile = min(tiles, key=outside)
+      if outside(w) - outside(tile) >= self.NEXT * (x2 - x1):
+        self.chosen = tile["address"]
+
+  def forget(self):
+    self.chosen = self.pointer = None
+
+  def _take(self, w):
+    """From here on it is the active window."""
+    if self.chosen == w["address"]:
+      self.ask(f'dispatch hl.dsp.focus({{ window = "address:{self.chosen}" }})')
+    self.forget()
+
   def _next(self):
     """The window a grab would take, or None."""
-    w = self._get("activewindow")
+    w = self._pointed()
     # A special workspace, such as the scratchpad, has no number in some Hyprland versions and a negative one in others.
     if not w or w["fullscreen"] or w["pinned"] or w["grouped"] or w["workspace"].get("id", -1) < 0:
       return None
@@ -47,14 +94,21 @@ class Carry:
       m = self._monitor(w)
       return [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]]
 
+  def _area(self, m):
+    """What a monitor has for windows: left, top, right, bottom."""
+    width, height = self._screen(m)
+    left, top, right, bottom = m["reserved"]
+    return [m["x"] + left, m["y"] + top, m["x"] + width - right, m["y"] + height - bottom]
+
   def _screen(self, m):
     """The size of a monitor as windows count it."""
     width, height = m["width"] / m["scale"], m["height"] / m["scale"]
     return (height, width) if m["transform"] % 2 else (width, height)
 
   def around(self):
-    """Where the active window is on its screen: left, top, width, height. A whole screen is drawn just inside its edge."""
-    if w := self._get("activewindow"):
+    """Where the window for both hands is on its screen: left, top, width, height. A whole screen is drawn just inside
+    its edge."""
+    if w := self._pointed():
       m = self._monitor(w)
       if w["fullscreen"]:
         width, height = self._screen(m)
@@ -62,14 +116,13 @@ class Carry:
       return [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]]
 
   def hold(self) -> bool:
-    """Take the active window by its two sides."""
-    w = self._get("activewindow")
+    """Take the window by its two sides."""
+    w = self._pointed()
     if not w or w["pinned"]:
       return False
-    m = self._monitor(w)
-    left, top, right, bottom = m["reserved"]
-    width, height = self._screen(m)
-    room = [width - left - right, height - top - bottom]
+    self._take(w)
+    x1, y1, x2, y2 = self._area(self._monitor(w))
+    room = [x2 - x1, y2 - y1]
     self.sides = dict(address=w["address"], workspace=w["workspace"].get("id"), floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
                       mode="maximized" if w["fullscreen"] == 1 else "fullscreen", size=w["size"], signs=[0, 0],
                       center=[w["at"][i] + w["size"][i] / 2 for i in (0, 1)], room=room, least=[self.LEAST * x for x in room], most=[*room])
@@ -140,32 +193,55 @@ class Carry:
     return "bigger" if change > 0 else "smaller" if change < 0 else "the same"
 
   def lift(self) -> bool:
+    """A closed hand has the window. It leaves its place when the hand moves."""
     w = self._next()
     if not w:
       return False
+    self._take(w)
     m = self._monitor(w)
-    width, height = self._screen(m)
-    left, top, right, bottom = m["reserved"]
-    area = [m["x"] + left, m["y"] + top, m["x"] + width - right, m["y"] + height - bottom]
+    area = self._area(m)
     size = w["size"]
     if not w["floating"]:
       size = [int(min(size[0], (area[2] - area[0]) * self.LARGEST)), int(min(size[1], (area[3] - area[1]) * self.LARGEST))]
     center = [w["at"][i] + w["size"][i] / 2 for i in (0, 1)]
     self.held = dict(address=w["address"], floating=w["floating"], workspace=w["workspace"]["id"], area=area, size=size,
-                     start=center, center=center, screen=[m["x"], m["y"]])
-    write_json(self.path, self.held)
-    if not w["floating"]:
+                     start=center, center=center, screen=[m["x"], m["y"]], place=[*w["at"], *w["size"]])
+    self.loose, self.across = False, 0.5
+    return True
+
+  def _loosen(self):
+    h, self.loose = self.held, True
+    write_json(self.path, h)
+    if not h["floating"]:
       self._window("float", 'action = "on"')
-      self._window("resize", f"x = {size[0]}, y = {size[1]}")
-    return self.move(0, 0)
+      self._window("resize", f'x = {h["size"][0]}, y = {h["size"][1]}')
 
   def move(self, right, down) -> bool:
     """Where the window is now, from how far the hand went since the grab. False when the window is gone."""
     h = self.held
+    if not self.loose:
+      if max(abs(right), abs(down)) < self.LOOSE:
+        return any(w["address"] == h["address"] for w in self._get("clients"))
+      self._loosen()
     x1, y1, x2, y2 = h["area"]
     scale = (x2 - x1) / self.SPAN
+    self.across = (h["start"][0] + right * scale - x1) / (x2 - x1)  # of the screen, also past its edges
     h["center"] = [min(max(h["start"][0] + right * scale, x1), x2), min(max(h["start"][1] + down * scale, y1), y2)]
     return self._window("move", f'x = {round(h["center"][0] - h["size"][0] / 2)}, y = {round(h["center"][1] - h["size"][1] / 2)}')
+
+  def over(self) -> str:
+    """The edge that the window was pushed over, left or right."""
+    return self.leads("right" if self.across > 1 + self.OVER else "left" if self.across < -self.OVER else "")
+
+  def leads(self, side) -> str:
+    """The same side, or "" when no workspace is there."""
+    return "" if side == "left" and self.held["workspace"] == 1 else side
+
+  def edge(self, side):
+    """The bar that shows where the window would go: left, top, width, height."""
+    x1, y1, x2, y2 = self.held["area"]
+    wide = round((x2 - x1) * 0.06)
+    return [round((x1 if side == "left" else x2 - wide) - self.held["screen"][0]), round(y1 - self.held["screen"][1]), wide, round(y2 - y1)]
 
   def _landing(self):
     """The tile nearest to the window, which may be across a gap, and the nearest side of it: that is where the
@@ -194,6 +270,9 @@ class Carry:
   def place(self):
     """Where on its screen the window would land now: left, top, width, height. None when that isn't known."""
     h = self.held
+    if not self.loose:
+      x, y, *size = h["place"]
+      return [x - h["screen"][0], y - h["screen"][1], *size]
     if h["floating"] or not (landing := self._landing()):
       return None
     tile, side = landing
@@ -213,7 +292,8 @@ class Carry:
 
   def drop(self):
     h = self.held
-    if not h:
+    if not h or not self.loose:
+      self.held = None
       return
     try:
       if not h["floating"]:
@@ -248,6 +328,8 @@ class Carry:
   def throw(self, side):
     """The window leaves over that side of the screen, and comes in from the other side of the next workspace there."""
     h = self.held
+    if not self.loose:
+      self._loosen()
     other = "left" if side == "right" else "right"
     self._beside(side)
     self.sleep(self.FLIGHT)

@@ -14,10 +14,13 @@ RUNS = Path(__file__).resolve().parents[1] / "runs"
 LESSONS = (
   dict(id="hello", kind="one", title="Can I see you?", does="Camera and light first",
        how="Hold up one open hand, with the palm to the camera.", goals=["seen"]),
+  dict(id="pick", kind="one", title="Choose a window", does="Point at it",
+       how="Move your open hand and the border goes along. Close it to take that window.",
+       goals=["pick 1", "pick 3", "pick 2"]),
   dict(id="carry", kind="one", title="Move a window", does="Puts it in another place",
        how="Hold up an open hand until the border closes. Close it to take the window, move, and open it.", goals=["drop"] * 3),
   dict(id="throw", kind="one", title="Throw a window", does="To the next workspace",
-       how="Take the window as before. Flick your hand sideways and let go on the way.", goals=["throw right", "throw left"] * 2),
+       how="Take a window and push or flick it past the edge. Open your hand when the arrow shows up.", goals=["throw right", "throw left"] * 2),
   dict(id="stretch", kind="two", title="Stretch a window", does="Bigger or smaller",
        how="Hold up both hands, open, until the border closes. Close both to take the window by its sides.", goals=["bigger", "smaller", "bigger"]),
   dict(id="full", kind="two", title="Full screen", does="Fills the screen, and back",
@@ -27,11 +30,13 @@ LESSONS = (
   dict(id="type", kind="none", title="Now just type", does="Nothing should happen",
        how="Type anything in the window until the time is up.", goals=["quiet"]),
 )
-NAMES = {"seen": "Seen", "drop": "Move it", "throw right": "Right", "throw left": "Left", "bigger": "Bigger", "smaller": "Smaller",
+NAMES = {"seen": "Seen", "pick 1": "Window 1", "pick 2": "Window 2", "pick 3": "Window 3", "drop": "Move it", "throw right": "Right", "throw left": "Left", "bigger": "Bigger", "smaller": "Smaller",
          "full screen": "Full screen", "back from full screen": "Back", "tilt right": "Right", "tilt left": "Left", "quiet": "Undisturbed"}
 # What to say when something else happened than what was asked for.
 WHY = {
-  ("throw", "drop"): "That put it down. Flick faster, and let go while your hand still moves",
+  ("throw", "drop"): "That put it down. Push it further, until you see the arrow, and then open your hand",
+  ("drop", "throw right"): "That sent it to the next workspace. Let go before the arrow shows up",
+  ("drop", "throw left"): "That sent it to the previous workspace. Let go before the arrow shows up",
   ("throw right", "throw left"): "That went left. This one goes to the right",
   ("throw left", "throw right"): "That went right. This one goes to the left",
   ("bigger", "smaller"): "That made it smaller. Pull your hands apart",
@@ -56,7 +61,8 @@ class Finished(Exception):
 class Practice(Live):
   TYPING = 20.0  # seconds
   END = 60.0     # seconds that the results stay, or the camera would be on for nothing
-  NOTE = 2.2     # seconds that what just happened stays on the screen
+  NOTE = 2.2     # seconds that the reason for a miss stays on the screen
+  GOOD = 1.2     # and that something worked
   PAUSE = 1.6    # seconds between two lessons
   BUSY = 15      # pictures a second below which following a hand feels slow
   NEAR = 0.26    # of the picture; a larger hand leaves it with the next movement
@@ -151,6 +157,12 @@ class Practice(Live):
     goal, kind = self.goal, self.lesson["kind"]
     if kind == "none":
       self.miss("That was not meant to happen")
+    elif what == "grab" and goal.startswith("pick"):
+      taken = self.title(self.carry.held["address"])[-1:]
+      if taken == goal[-1]:
+        self.reach()
+      else:
+        self.miss(f"That was window {taken}. Move your open hand until the border is around window {goal[-1]}")
     elif what == "grab":
       h = self.carry.held
       self.before = h and (h["address"], list(h["start"]))
@@ -159,7 +171,7 @@ class Practice(Live):
     elif what == "hold":
       if kind == "one":
         self.miss("That was both hands. Use one for this")
-    elif goal == "seen" or (what == "drop" and kind == "two"):
+    elif goal == "seen" or goal.startswith("pick") or (what == "drop" and kind == "two"):
       pass
     elif what == "drop" and self.last and self.last.hand_x is None:
       self.miss("I lost your hand, so I put the window down")
@@ -171,6 +183,11 @@ class Practice(Live):
         self.fresh_windows()
     else:
       self.miss(WHY.get((goal, what)) or WHY.get((goal.split()[0], what)) or "Not this one. Try again")
+      if goal == "drop":
+        self.fresh_windows()  # the others are on the workspace it came from
+
+  def title(self, address) -> str:
+    return next((w["title"] for w in json.loads(self.desktop.ask("j/clients")) if w["address"] == address), "")
 
   def moved(self) -> bool:
     if not self.before:
@@ -193,7 +210,7 @@ class Practice(Live):
     self.say(why, "bad")
 
   def say(self, text, tone):
-    self.note, self.note_until = (text, tone), self.clock() + self.NOTE
+    self.note, self.note_until = (text, tone), self.clock() + (self.GOOD if tone == "good" else self.NOTE)
     self.show()
 
   def feed(self, s):
@@ -262,8 +279,16 @@ class Practice(Live):
         return "I see only one hand. Hold up both"
       return "Open both hands first" if closed else "Keep them still until the border closes"
     if self.carry.held:
-      return "Move it over another window, then open your hand" if goal == "drop" else f"Flick {goal.split()[1]}, and let go on the way"
+      if goal.startswith("pick"):
+        return "Open your hand"
+      if goal == "drop":
+        return "Move it over another window, then open your hand"
+      way = goal.split()[1]
+      return "Now open your hand" if self.state.now.get("way") == way else f"Push it past the {way} edge"
     if grab.armed:
+      if goal.startswith("pick"):
+        there = self.carry.chosen or json.loads(self.desktop.ask("j/activewindow")).get("address")
+        return "Now close your hand" if self.title(there)[-1:] == goal[-1] else f"Move your hand toward window {goal[-1]}"
       return "Now close your hand"
     return "Open your hand first" if closed else "Keep it still until the border closes"
 

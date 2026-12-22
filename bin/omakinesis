@@ -117,8 +117,8 @@ turn_on() {
     echo "Tilt: sit upright for a moment, then tilt and hold until the ring is full."
   fi
   if enabled grab; then
-    echo "Grab: hold up an open palm, close your hand, move the window, open your hand."
-    echo "Throw: flick a window sideways and let go, and it goes to the next workspace."
+    echo "Grab: hold up an open palm, point at a window, close your hand, move the window, open your hand."
+    echo "Throw: push a window past the edge of the screen, or flick it, and open your hand when the arrow shows up."
     echo "Stretch: hold up both open hands, close them, and pull apart or push together. All the way apart is full screen."
   fi
 }

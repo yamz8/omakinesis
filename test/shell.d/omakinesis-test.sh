@@ -415,7 +415,12 @@ assert max(abs(a - b) for a, b in zip(shaky[10:], shaky[11:])) < .03, "a hand he
 lets_go = lambda *rows: gesture((.6, OPEN, .5), (.4, FIST, .5), *rows)[0][1:]
 assert lets_go((.25, FIST, (.5, .8)), (.4, OPEN, .8)) == ["throw-right"] and lets_go((.25, FIST, (.5, .2)), (.4, OPEN, .2)) == ["throw-left"]
 assert lets_go((.25, FIST, (.5, .8)), (.4, None, 0)) == ["throw-right"], "a thrown hand often leaves the picture"
-assert lets_go((.25, FIST, (.5, .8)), (.4, FIST, .8), (.4, OPEN, .8)) == ["drop"], "fast, but at rest before letting go"
+assert lets_go((.25, FIST, (.5, .8)), (.2, FIST, .8), (.4, OPEN, .8)) == ["throw-right"], "people stop their hand before they open it"
+assert lets_go((.25, FIST, (.5, .8)), (.7, FIST, .8), (.4, OPEN, .8)) == ["drop"], "fast, but at rest before letting go"
+def edged(*rows):
+  d = Grab(); gesture((.6, OPEN, .5), (.6, FIST, .5), d=d); d.over = "left"
+  return [e for i in range(20) if (e := d.feed(Sample(t=1.2 + i / 30, **rows[0])))]
+assert edged(OPEN | dict(hand_x=.5, hand_y=.4)) == ["throw-left"] and edged({}) == ["throw-left"], "over the edge it goes without a flick, also when the hand is lost there"
 assert lets_go((.8, FIST, (.5, .8)), (.4, OPEN, .8)) == ["drop"], "carrying at an ordinary speed"
 assert lets_go((.25, FIST, (.5, .8)), (.15, None, 0), (.6, FIST, .8)) == [], "a fast hand lost for a moment is still holding"
 CLOSE = dict(hand_size=.2)  # as in the first real throws: near the camera, and out of the picture before the hand opens
@@ -424,10 +429,12 @@ assert flick(.71, .86, (.5, None, 0)) == ["throw-right"] and flick(.29, .14, (.5
 assert flick(.4, .55, (.5, None, 0), (.3, FIST | CLOSE, .6)) == [] and flick(.4, .55, (1.2, None, 0)) == ["drop"], "a hand lost in the middle of it does not"
 assert flick(.86, .71, (1.2, None, 0)) == ["drop"], "nor one on its way back in"
 assert flick(.4, .64, (.4, OPEN | CLOSE, .64)) == ["throw-right"], "a real flick is about five hand sizes a second"
+assert flick(.4, .52, (.4, OPEN | CLOSE, .52)) == ["drop"], "and near the camera a carried window is slower than that"
 def fall():
   d = Grab(); gesture((.6, OPEN, .5), (.4, FIST, .5), d=d)
   return [e for i in range(20) if (e := d.feed(Sample(t=1 + i / 30, hand_x=.5 + .03 * min(i, 7), hand_y=.4 + .06 * min(i, 7), **(FIST if i < 7 else OPEN))))]
 assert fall() == ["drop"], "taking the hand down is not a throw"
+assert lets_go((.4, FIST, .5), (.3, OPEN, (.5, .2))) == ["drop"], "nor what the hand does after it opened"
 
 # Carrying, with a pretend Hyprland that tiles what is put down.
 
@@ -492,12 +499,14 @@ assert 'layout("preselect r")' in carry(.5, 0) and 'layout("preselect u")' in ca
 assert not any("layout" in x or '"off"' in x for x in carry(-3, 0, floating=True)), "a floating window stays floating"
 for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc"]), dict(workspace=dict(id=-98)), dict(workspace=dict(name="special:agent"))):
   assert carry(1, 0, **skipped) == [], skipped
-h = Hypr(); c = Carry(h); c.lift(); h.here = 2; c.drop()
+h = Hypr(); c = Carry(h); c.lift(); c.move(1, 0); h.here = 2; c.drop()
 assert not any("cursor" in x or "layout" in x for x in h.said) and '"off"' in h.said[-1], "on another workspace it only goes back"
-h = Hypr(); c = Carry(h); c.lift(); c.held["area"] = None; real = h.ask
+h = Hypr(); c = Carry(h); c.lift(); c.move(1, 0); c.held["area"] = None; real = h.ask
 h.ask = lambda command: real(command) if "clients" not in command else "{"
 c.drop()
 assert '"off"' in h.said[-1] and not c.path.exists(), "a window still goes back when its place can't be worked out"
+h = Hypr(); c = Carry(h); c.lift(); assert c.move(.2, -.2) and c.place() == [600, 30, 600, 640]; c.drop()
+assert h.said == [] and c.held is None, "closing and opening the hand on a window moves nothing"
 # What the border is drawn around: the window that would be taken, then the place where it would land.
 h = Hypr(at=[2520, 30]); assert Carry(h).target() == [2520, 30, 600, 640]
 assert Carry(Hypr(fullscreen=2)).target() is None
@@ -543,6 +552,28 @@ h.window = dict(h.window, address="0xz"); assert not c.pull(.6), "the window was
 h.window = {}; assert not Carry(h).hold() and Carry(h).around() is None, "no window, nothing to do"
 assert Carry(Hypr()).around() == [600, 30, 600, 640] and Carry(Hypr(fullscreen=2)).around() == [6, 6, 1188, 663]
 
+# Open hands point at another window, from the middle of the active one and as far as they would carry it.
+def point(*moves, windows=(), **window):
+  h = Hypr(**window); h.other.update(at=[0, 30], size=[590, 640]); c = Carry(h); boxes = []
+  for m in moves: c.point(*m); boxes.append(c.target()[0])
+  return boxes, c, h
+assert point((0, 0), (-.8, 0), (-.2, 0), (-.2, 0), (.2, 0), (.8, 0))[0] == [600, 600, 600, 0, 0, 600], "well into the next one before it changes, and back"
+boxes, c, h = point((-1.5, 0)); h.said.clear(); c.lift()
+assert c.held["address"] == "0xb" and h.said[0] == 'focus({ window = "address:0xb" })' and c.chosen is None, h.said
+boxes, c, h = point((-1.5, 0)); h.said.clear(); c.hold()
+assert c.sides["address"] == "0xb" and h.said == ['focus({ window = "address:0xb" })'], "both hands take it too"
+assert point((-9, 0), (.8, 0), (1.2, 0))[0] == [0, 0, 600], "a hand that went past the edge comes back at once"
+assert point((-1, 0), floating=True, at=[100, 100], size=[900, 400])[0] == [100], "a window on top is not looked through"
+assert point((-1.5, 0), (-2, 0), (9, 0))[0] == [0, 0, 600], "the edge of the screen counts for the window next to it"
+h = Hypr(fullscreen=2); c = Carry(h); c.point(-1.5, 0); assert c.chosen is None, "a full screen window has nothing next to it"
+boxes, c, h = point((-1.5, 0)); h.other["workspace"] = dict(id=2); assert c.target()[0] == 600, "it left meanwhile"
+
+# Pushed over the edge of the screen, it goes to the workspace there.
+def push(right, here=2):
+  h = Hypr(workspace=dict(id=here)); c = Carry(h); c.lift(); c.move(right, 0); return c.over(), c.edge("right"), c.edge("left")
+assert [push(x)[0] for x in (.8, 1.2, -2.5, -3)] == ["", "right", "", "left"] and push(-3, 1)[0] == "", "nothing is before the first workspace"
+assert push(0)[1:] == ([1128, 26, 72, 649], [0, 26, 72, 649])
+
 # A throw goes to the next workspace, and the window comes in from the side where it left the last one.
 def throw(side, here=1, **window):
   h = Hypr(**window); h.here = h.window["workspace"]["id"] = here; h.other["workspace"] = h.window["workspace"]
@@ -560,7 +591,7 @@ h, said = throw("right", floating=True, at=[300, 200], size=[400, 300])
 assert h.here == 2 and said[-1] == 'window.move({ window = "address:0xa", x = 300, y = 200 })', "a floating window has the same place there"
 
 h = Hypr()
-Carry(h).lift(); h.said.clear(); Carry(h).drop()
+c = Carry(h); c.lift(); c.move(1, 0); h.said.clear(); Carry(h).drop()
 assert '"off"' in h.said[-1], "a killed run's window is put down by the next"
 
 # Grab in the live loop, next to the tilt.
@@ -598,6 +629,12 @@ class Arms:
   def drop(self): self.held = None; self.did.append("drop")
   def throw(self, side): self.held = None; self.did.append(side); boxes.append(live.State.last["box"])
   def target(self): return [1, 1, 1, 1]
+  pointed, chosen, across = 0, None, ""
+  def point(self, right, down): self.pointed += right
+  def forget(self): self.pointed = 0
+  def over(self): return self.across
+  def leads(self, side): return side
+  def edge(self, side): return [side] * 4
   def place(self): return [2, 2, 2, 2]
   def around(self): return [3, 3, 3, 3]
   def hold(self): self.sides = True; self.did.append("hold"); return True
@@ -615,7 +652,7 @@ def reach(segments, desktop=None, **options):
   try: l.run()
   except KeyboardInterrupt: pass
   return l, desktop.steps
-grabbing = lambda roll=3: [(4, 3, None, 0), (1, 3, OPEN, .5), (.5, roll, FIST, .5), (.3, roll, FIST, (.5, .7)), (1, roll, FIST, .7), (.5, 3, OPEN, .7), (1, 3, None, 0)]
+grabbing = lambda roll=3: [(4, 3, None, 0), (1, 3, OPEN, .5), (.5, roll, FIST, .5), (.6, roll, FIST, (.5, .7)), (.7, roll, FIST, .7), (.5, 3, OPEN, .7), (1, 3, None, 0)]
 l, steps = reach(grabbing())
 assert l.carry.did == ["lift", "drop"] and abs(l.carry.last[0] - 2) < .2 and steps == [], (l.carry.did, steps)
 assert (True, False) in Hand.looked and (False, True) in Hand.looked, "each model rests when it is not needed"
@@ -630,6 +667,13 @@ l, _ = reach(grabbing())
 assert [x for x in shown if x[0]] == [("palm", [1] * 4), ("ready", [1] * 4), ("holding", [2] * 4)] and shown[-1] == ("", None), shown
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (.5, 3, FIST, .5), (.25, 3, FIST, (.5, .8)), (.5, 3, OPEN, .8), (1, 3, None, 0)])
 assert l.carry.did == ["lift", "right"] and l.throws == 1 and boxes == [None], "the landing place is gone while the window flies"
+shown.clear()
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (1, 3, OPEN, (.5, .7)), (.3, 3, HALF, (.7, .6)), (1, 3, FIST, (.6, .5))])
+assert abs(l.carry.pointed - 1.7) < .2, f"an open hand points, and a closed one doesn't: {l.carry.pointed}"
+Arms.across = "left"
+l, _ = reach(grabbing())
+assert l.carry.did == ["lift", "left"] and ("holding", ["left"] * 4) in shown, "pushed over the edge, and the bar says so before it lets go"
+Arms.across = ""
 shown.clear()
 two = lambda *rows: [(4, 3, None, 0), *((seconds, 3, None if shape is None else shape | dict(gap=gap), .3) for seconds, shape, gap in rows), (1, 3, None, 0)]
 l, _ = reach(two((1.2, OPEN, 2), (.4, FIST, 2), (.4, FIST, (2, 4)), (.3, FIST, 4), (.3, OPEN, 4)))
@@ -670,9 +714,9 @@ class Room(Desktop):
   def __init__(self): super().__init__(); self.went, self.at = [], [0, 0]
   def ask(self, command):
     if "focus" in command: self.went.append(command.split('"')[1])
-    return json.dumps({"j/activeworkspace": dict(id=2), "j/workspaces": [dict(id=2), dict(id=5), dict(id=-98)], "j/clients": [dict(address="0xa", at=self.at, size=[2, 2])]}.get(command, "ok"))
+    return json.dumps({"j/activewindow": dict(address="0xa"), "j/activeworkspace": dict(id=2), "j/workspaces": [dict(id=2), dict(id=5), dict(id=-98)], "j/clients": [dict(address="0xa", at=self.at, size=[2, 2], title=f"Omakinesis practice {(Pupil.titles or [3])[0]}")]}.get(command, "ok"))
 class Pupil(Arms):
-  to = [0, 0]
+  to, titles = [0, 0], []
   def lift(self): super().lift(); self.held = dict(address="0xa", start=[1, 1]); return True
   def drop(self): super().drop(); room.at = self.to
   def hold(self): super().hold(); self.sides = dict(full=False); return True
@@ -701,7 +745,11 @@ assert r["done"] == 2 and not r["misses"], r
 assert said[1:6] == ["Hold up one open hand", "Keep it still until the border closes", "Now close your hand", "Move it over another window, then open your hand", "Got it"], said
 assert room.went == ["7", "2"] and page["on"] is False, "among no windows of theirs, and back again"
 p, r = practise("throw", hold(*put))
-assert r["done"] == 0 and "Flick faster" in [*r["misses"]][0], r
+assert r["done"] == 0 and "until you see the arrow" in [*r["misses"]][0] and "Push it past the right edge" in said, r
+Pupil.titles = [1]
+p, r = practise("pick", hold(*put) + hold(*put))
+assert r["done"] == 1 and [*r["misses"]] == ["That was window 1. Move your open hand until the border is around window 3"], (r, said)
+assert said[3] == "Now close your hand" and "Move your hand toward window 3" in said, said
 p, r = practise("stretch", hold() + [(1, 3, None, 0)] + two((1.2, OPEN, 2), (.4, FIST, 2), (.4, FIST, (2, 4)), (.3, OPEN, 4)) * 2)
 assert r["done"] == 1 and [*r["misses"]][0] == "That was one hand. Close both at the same time" and [*r["misses"]][-1] == "That made it bigger. Push your hands together", (r, said)
 p, r = practise("tilt", [(4, 3, None, 0), (1.2, 23, None, 0), (3, 3, None, 0), (1.2, 23, None, 0)], tilt=False)

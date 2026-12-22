@@ -23,6 +23,7 @@ Item {
   readonly property bool tilting: side !== "" || done
   property string hand: ""  // palm, ready, holding, or spread for both hands
   property real palm: 0
+  property string way: ""  // left or right, when letting go now sends the window to the workspace there
   property var box: null  // the window or the landing place: left, top, width, height
   readonly property bool boxed: hand !== "" && box !== null
   readonly property bool showing: tilting || hand !== ""
@@ -47,8 +48,9 @@ Item {
     palm = Number(next.palm) || 0
     var nextHand = ["palm", "ready", "holding", "spread"].indexOf(next.hand) >= 0 ? next.hand : ""
     // Only from one landing place to another. A new border is where it belongs at once.
-    frame.gliding = (nextHand === "holding" && hand === "holding" || nextHand === "spread" && (hand === "spread" || hand === "ready")) && box !== null
+    frame.gliding = (nextHand === "holding" && hand === "holding" || nextHand === "ready" && hand === "ready" || nextHand === "spread" && (hand === "spread" || hand === "ready")) && box !== null
     box = Array.isArray(next.box) && next.box.length === 4 ? next.box : null
+    way = nextHand === "holding" && (next.way === "left" || next.way === "right") ? next.way : ""
     hand = nextHand
   }
   property string shownSide: "right"
@@ -115,7 +117,17 @@ Item {
 
       Rectangle {
         anchors.fill: parent
-        color: Util.alpha(Commons.Color.accent, frame.landing ? 0.18 : 0)
+        color: Util.alpha(Commons.Color.accent, root.way !== "" ? 0.9 : frame.landing ? 0.18 : 0)
+        Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.InOutQuad } }
+      }
+      Text {
+        textFormat: Text.PlainText
+        visible: root.way !== ""
+        anchors.centerIn: parent
+        text: root.way === "left" ? "󰁍" : "󰁔"
+        color: Commons.Color.background
+        font.family: Style.font.family
+        font.pixelSize: Style.font.displayLarge
       }
       Repeater {
         model: 4
