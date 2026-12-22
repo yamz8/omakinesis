@@ -15,6 +15,7 @@ class Carry:
   FRAME = 0.03   # seconds until Hyprland has surely drawn once
   EDGE = 6       # pixels that keep the border of a whole screen on the screen
   SMALLEST = 0.4  # of its size, for a window that both hands push together
+  LEAST = 0.12    # of the screen, that every neighbour of a stretched window keeps
   WIDEST = 0.8    # of the screen, for one they pull apart; more would crush its neighbours, and full screen comes next
 
   def __init__(self, desktop, sleep=time.sleep):
@@ -68,9 +69,10 @@ class Carry:
     m = self._monitor(w)
     left, top, right, bottom = m["reserved"]
     width, height = self._screen(m)
-    self.sides = dict(address=w["address"], floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
+    room = [width - left - right, height - top - bottom]
+    self.sides = dict(address=w["address"], workspace=w["workspace"].get("id"), floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
                       mode="maximized" if w["fullscreen"] == 1 else "fullscreen", size=w["size"], signs=[0, 0],
-                      center=[w["at"][i] + w["size"][i] / 2 for i in (0, 1)], room=[width - left - right, height - top - bottom])
+                      center=[w["at"][i] + w["size"][i] / 2 for i in (0, 1)], room=room, least=[self.LEAST * x for x in room], most=[*room])
     return True
 
   def pull(self, part) -> bool:
@@ -91,6 +93,10 @@ class Carry:
       self._grow([a + (max(a, b * self.WIDEST) - a) * part if part > 0 else a * (1 + part * (1 - self.SMALLEST)) for a, b in zip(h["size"], h["room"])])
     return True
 
+  def _neighbours(self):
+    h = self.sides
+    return [w for w in self._get("clients") if w["workspace"].get("id") == h["workspace"] and w["address"] != h["address"] and not w["floating"] and not w.get("hidden")]
+
   def _grow(self, size):
     h = self.sides
     target = f'window = "address:{h["address"]}"'
@@ -101,18 +107,26 @@ class Carry:
     for axis in (0, 1):
       # A step moves the line between two tiles, so on its far side the window gets smaller. Which side it is on
       # shows in what the first step does.
-      for _ in range(2):
+      def move(by):
+        self.ask(f'dispatch hl.dsp.window.resize({{ {target}, x = {by if axis == 0 else 0}, y = {by if axis else 0}, relative = true }})')
+        return self._get("activewindow")["size"][axis]
+
+      for sign in (h["signs"][axis],) if h["signs"][axis] else (1, -1):
         now = self._get("activewindow")["size"][axis]
-        step = round(size[axis] - now)
+        step = round(min(size[axis], h["most"][axis]) - now)
         if abs(step) < 3:
           break
-        by = [0, 0]
-        by[axis] = step * (h["signs"][axis] or 1)
-        self.ask(f'dispatch hl.dsp.window.resize({{ {target}, x = {by[0]}, y = {by[1]}, relative = true }})')
-        moved = self._get("activewindow")["size"][axis] - now
-        if h["signs"][axis] or not moved:
+        moved = move(step * sign) - now
+        if moved:
+          h["signs"][axis] = sign if moved * step > 0 else -sign
+          if moved * step < 0:
+            moved = move(-2 * step * sign) - now
+          # Its neighbours stay usable: what one of them lacks is given back.
+          lacks = h["least"][axis] - min([w["size"][axis] for w in self._neighbours()], default=h["least"][axis])
+          if moved > 0 and lacks > 0:
+            h["most"][axis] = move(-round(min(moved, lacks)) * h["signs"][axis])
           break
-        h["signs"][axis] = 1 if moved * step > 0 else -1
+        # Nothing moved: this way the line is at its end already, so it is tried the other way.
 
   def leave(self) -> str:
     """Let go of both sides. The window stays as it is; says what became of it."""

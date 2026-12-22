@@ -514,15 +514,16 @@ assert place(-3, 0) is None, "no promise where another layout decides"
 # Both hands: the window is stretched between its neighbours, and all the way is full screen.
 class Tiles(Hypr):
   """One divider at each side: a step moves it, so a window on its far side gets smaller."""
-  side = -1
+  side, most, total = -1, 1180, 1200  # the largest that the divider allows, and what both sides of it have together
   def ask(self, command):
+    self.other = dict(self.other, size=[self.total - self.window["size"][0], 640])
     if "window.resize" in command and "relative" in command:
       x, y = (int(command.split(f"{k} = ")[1].split(",")[0]) for k in "xy")
-      self.window["size"] = [max(100, self.window["size"][0] + self.side * x), self.window["size"][1]]  # nothing above or below it
+      self.window["size"] = [min(self.most, max(100, self.window["size"][0] + self.side * x)), self.window["size"][1]]  # nothing above or below it
     if "window.fullscreen" in command: self.window["fullscreen"] = 2 if '"set"' in command else 0
     return super().ask(command)
-def stretch(*parts, side=-1, **window):
-  h = Tiles(**window); h.side = side; c = Carry(h); sizes = []
+def stretch(*parts, side=-1, most=1180, total=1200, **window):
+  h = Tiles(**window); h.side, h.most, h.total = side, most, total; c = Carry(h); sizes = []
   assert c.hold()
   for part in parts:
     assert c.pull(part); sizes.append("full" if h.window["fullscreen"] else h.window["size"][0])
@@ -530,6 +531,8 @@ def stretch(*parts, side=-1, **window):
 for side in (-1, 1):
   assert stretch(0, .5, -.5, 0, side=side)[:2] == ([600, 780, 420, 600], "the same"), "it follows the hands, on either side of the line"
   assert stretch(.5, side=side)[1] == "bigger" and stretch(-.5, side=side)[1] == "smaller"
+  assert stretch(.5, .6, .7, .1, side=side, total=900)[0] == [756, 756, 756, 636], "a neighbour keeps enough to be used"
+  assert stretch(-.5, side=side, most=700, size=[700, 640])[0] == [490], "a window that can't get larger can still get smaller"
 sizes, became, h = stretch(.5, 1, .9, .6, 1)
 assert sizes == [780, "full", "full", 816, "full"] and became == "full screen" and h.window["size"][0] == 600, "it comes back to the size it had"
 assert stretch(0, -.3, -.5, -.3, fullscreen=2)[:2] == (["full", "full", 600, 600], "back from full screen")
