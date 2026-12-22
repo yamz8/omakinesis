@@ -7,7 +7,10 @@ Work on the computer with movement, seen by the laptop camera. Each movement is 
   Let go in the middle of a sideways flick, or let the flick take your hand out of the picture, and the window is thrown: it goes to the next or previous workspace and you go with it, like a four-finger swipe on the touchpad.
   Use both hands to change its size: hold them up open until the border closes, then close them to take the window by its two sides. Pull apart and it grows while its neighbours make room; all the way is full screen. Push together and it shrinks, or comes back from full screen. Open your hands and it stays like that.
 
+Learn them with `omakinesis learn`, about three minutes: it takes one movement at a time, on windows that are only there for it, shows what to do next and your hands as the camera sees them, and says why something did not work. Enter skips a step, Escape stops it.
+
 ```
+omakinesis learn
 omakinesis on | off | toggle | status
 omakinesis grab on | off
 omakinesis tilt on | off
@@ -24,7 +27,7 @@ Pictures are measured in memory and never saved or sent.
 
 The tracking is done by MediaPipe, a library from Google. It [reports to Google](https://developers.google.com/edge/mediapipe/solutions/privacy) how much and how fast it is used (not the pictures, by its own notice), and has no documented switch for that. So `omakinesis` runs it without a network: nothing it tries to report leaves the computer, and if the network can't be closed off, it does not start. Versions before 22 December 2026 did not do this.
 
-Only the guided `omakinesis test` writes measurements down, as numbers in `runs/` in this folder.
+Only the guided `omakinesis test` and `omakinesis learn --save` write measurements down, as numbers in `runs/` in this folder.
 
 ## Settings
 

@@ -60,6 +60,7 @@ class Measure:
     self.cv2, self.mp, self.last_ms = cv2, mp, -1
     self.face = self.hand = self.both = None
     self.recent, self.last_hand = [], None
+    self.lines = []  # the 21 points of each hand, mirrored, for the practice to draw
     self.picture, self.eyes, self.palm_at = None, None, None  # what the window draws, mirrored
     video = vision.RunningMode.VIDEO
     if face:
@@ -92,7 +93,7 @@ class Measure:
     ms = self.last_ms = max(self.last_ms + 1, int(t * 1000))
     image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB))
     s = Sample(t=t, light=light)
-    self.picture, self.eyes, self.palm_at = frame, None, None
+    self.picture, self.eyes, self.palm_at, self.lines = frame, None, None, []
     if self.face and face:
       r = self.face.detect_for_video(image, ms)
       if r.face_landmarks:
@@ -112,6 +113,7 @@ class Measure:
         return r.gestures[i][0].category_name if len(r.gestures) > i and r.gestures[i] else ""
       # The order of two hands can change from one picture to the next, so the one that was followed stays first.
       order = sorted(range(len(r.hand_landmarks)), key=lambda i: math.dist(at(i), self.last_hand) if self.last_hand else i)
+      self.lines = [[(1 - p.x, p.y * tall) for p in r.hand_landmarks[i]] for i in order]
       if order:
         i = order[0]
         s.hand_x, s.hand_y = self.last_hand = at(i)

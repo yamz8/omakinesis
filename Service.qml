@@ -65,10 +65,26 @@ Item {
     onLoadFailed: { root.phase = "off"; root.side = ""; root.hand = ""; root.box = null }
   }
 
+  // The guided practice, only there while it runs.
+  property var lesson: ({})
+  FileView {
+    id: lessonFile
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/learn.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: { try { root.lesson = JSON.parse(text()) } catch (error) {} }
+    onLoadFailed: root.lesson = ({})
+  }
+  Loader {
+    active: root.lesson.on === true
+    sourceComponent: Learn { page: root.lesson; held: root.hand === "ready" || root.hand === "holding" || root.hand === "spread" }
+  }
+
   IpcHandler {
     target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
-    function refresh(): string { file.reload(); return "ok" }
+    function refresh(): string { file.reload(); lessonFile.reload(); return "ok" }
     function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
   }
 

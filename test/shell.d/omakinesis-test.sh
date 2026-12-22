@@ -664,6 +664,61 @@ os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 live.clean()
 assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "off", "a killed run still ends with the camera as it was and the bar off"
 
+# The guided practice says what to do next, and why something did not work.
+from omakinesis import learn
+class Room(Desktop):
+  def __init__(self): super().__init__(); self.went, self.at = [], [0, 0]
+  def ask(self, command):
+    if "focus" in command: self.went.append(command.split('"')[1])
+    return json.dumps({"j/activeworkspace": dict(id=2), "j/workspaces": [dict(id=2), dict(id=5), dict(id=-98)], "j/clients": [dict(address="0xa", at=self.at, size=[2, 2])]}.get(command, "ok"))
+class Pupil(Arms):
+  to = [0, 0]
+  def lift(self): super().lift(); self.held = dict(address="0xa", start=[1, 1]); return True
+  def drop(self): super().drop(); room.at = self.to
+  def hold(self): super().hold(); self.sides = dict(full=False); return True
+every, learn.RUNS, said = learn.LESSONS, track.Path(tempfile.mkdtemp()), []
+def practise(lesson, segments, save=False, **options):
+  global room, page
+  room, now[0] = Room(), 100.0
+  learn.LESSONS = tuple(x for x in every if x["id"] in lesson.split())
+  p = learn.Practice(live.DEFAULTS | options, room, live.State(), save=save, camera=Hand(segments), clock=lambda: now[0], sleep=lambda s: None, carry=Pupil)
+  said.clear(); real = p.write
+  def write(**page):
+    if page.get("text") and page["text"] not in said[-1:]: said.append(page["text"])
+    real(**page)
+  p.write = write
+  try: p.run()
+  except KeyboardInterrupt: pass
+  page = json.loads((track.runtime_folder() / "learn.json").read_text())
+  return p, p.results[p.lesson["id"]] if p.lesson else None
+hold = lambda *to: [(1, 3, None, 0), (1, 3, OPEN, .5), (.4, 3, FIST, .5), *to]
+put = [(.5, 3, FIST, (.5, .6)), (.5, 3, OPEN, .6)]
+p, r = practise("carry", hold(*put), grab=False)
+assert r["done"] == 0 and [*r["misses"]] == ["It is back where it was. Move it over another window"], (r, said)
+Pupil.to = [40, 0]
+p, r = practise("carry", hold(*put) + hold(*put))
+assert r["done"] == 2 and not r["misses"], r
+assert said[1:6] == ["Hold up one open hand", "Keep it still until the border closes", "Now close your hand", "Move it over another window, then open your hand", "Got it"], said
+assert room.went == ["7", "2"] and page["on"] is False, "among no windows of theirs, and back again"
+p, r = practise("throw", hold(*put))
+assert r["done"] == 0 and "Flick faster" in [*r["misses"]][0], r
+p, r = practise("stretch", hold() + [(1, 3, None, 0)] + two((1.2, OPEN, 2), (.4, FIST, 2), (.4, FIST, (2, 4)), (.3, OPEN, 4)) * 2)
+assert r["done"] == 1 and [*r["misses"]][0] == "That was one hand. Close both at the same time" and [*r["misses"]][-1] == "That made it bigger. Push your hands together", (r, said)
+p, r = practise("tilt", [(4, 3, None, 0), (1.2, 23, None, 0), (3, 3, None, 0), (1.2, 23, None, 0)], tilt=False)
+assert r["done"] == 1 and "That was to the right. Now to the left" in r["misses"], (r, said)
+p, r = practise("hello type", [(3, 3, OPEN, .5), (25, 3, None, 0)])
+assert p.lesson is None and [x["done"] for x in p.results.values()] == [1, 1] and not list(learn.RUNS.iterdir()), "and nothing is written down"
+practise("hello", [(3, 3, OPEN, .5), (1, 3, None, 0)], save=True)
+assert '"reach"' in next(learn.RUNS.iterdir()).read_text(), "unless asked for"
+p, r = practise("hello", [(1, 3, None, 0)]); p.stop()
+try: p.feed(Sample(t=now[0])); raise AssertionError("it goes on")
+except learn.Finished: pass
+track.write_json(track.runtime_folder() / "learn.json", dict(on=True, home=4))
+went, real = [], live.Hyprland.ask
+live.Hyprland.ask = lambda self, command: went.append(command) or "{}"
+live.clean(); live.Hyprland.ask = real
+assert '"4"' in went[-1] and json.loads((track.runtime_folder() / "learn.json").read_text()) == dict(on=False), "a killed practice ends too"
+
 # Half a file, from a version that could leave one, must not stop every later start.
 track.saved_controls("a").write_text(""); (track.runtime_folder() / "held.json").write_text("")
 live.State().show(phase="watching")
@@ -723,6 +778,15 @@ fi
 printf '{"tilt": false, "grab": true}' >"$FAKE/config/omarchy/omakinesis.json"
 if omakinesis grab toggle || ! grep -q "has to stay on" "$FAKE/said"; then
   echo "a click that can't switch the last movement off must say so" >&2
+  exit 1
+fi
+
+printf '#!/bin/bash\ncase $* in *is-active*) test -e "%s/on" ;; *stop*) rm "%s/on" ;; esac\n' "$FAKE" "$FAKE" >"$FAKE/stubs/systemctl"
+printf '#!/bin/bash\necho "${@: -3}" >>"%s/started"\ntouch "%s/on"\n' "$FAKE" "$FAKE" >"$FAKE/stubs/systemd-run"
+omakinesis learn --save >/dev/null
+omakinesis learn >/dev/null
+if omakinesis learn --other || [[ $(sed "s|.*/||" "$FAKE/started" | xargs) != "run --learn --save run --learn --stay" ]]; then
+  echo "the practice must leave camera control as it was: $(<"$FAKE/started")" >&2
   exit 1
 fi
 echo "ok - movements fire only when meant, and the camera is always put back"

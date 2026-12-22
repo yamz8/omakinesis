@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import statistics
 import subprocess
@@ -11,7 +12,7 @@ import traceback
 
 from .carry import Carry
 from .decide import Grab, Sample, Stretch, Tilt
-from .track import SLOW, Camera, restore_controls, runtime_folder, write_json
+from .track import SLOW, Camera, read_json, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
 LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
@@ -93,6 +94,10 @@ class Live:
     self.seen = self.measured = 0.0
     self.switches = self.cancelled = self.grabs = self.throws = self.stretched = 0
 
+  def did(self, what):
+    """Said once for everything that a movement did."""
+    print(what, flush=True)
+
   def skip(self) -> bool:
     """A still head needs 10 pictures a second, a moving one or a hand all of them, and an empty chair 3."""
     now = self.clock()
@@ -155,7 +160,7 @@ class Live:
       if self.desktop.locked() or not self.carry.hold():
         self.stretch.reset()
       else:
-        print("hold", flush=True)
+        self.did("hold")
     if self.carry.sides and (not self.carry.pull(self.stretch.pull) or event == "release"):
       self.let_go_of_sides()
     busy = self.stretch.interested
@@ -171,7 +176,7 @@ class Live:
     if self.carry and self.carry.sides:
       became = self.carry.leave()
       self.stretched += became != "the same"
-      print(became, flush=True)
+      self.did(became)
 
   def hand(self, s):
     """An open palm, a closed hand that carries the active window, and an open hand that lets go or throws it."""
@@ -182,12 +187,12 @@ class Live:
     event = self.grab.feed(s)
     if event == "grab" and not self.desktop.locked() and self.carry.lift():
       self.grabs += 1
-      print("grab", flush=True)
+      self.did("grab")
     elif event and event.startswith("throw") and self.carry.held:
       self.state.show(hand="", box=None)
       self.carry.throw(event.partition("-")[2])
       self.throws += 1
-      print(event.replace("-", " "), flush=True)
+      self.did(event.replace("-", " "))
     elif event == "drop":
       self.let_go()
     elif self.carry.held and not self.carry.move(*self.grab.move):
@@ -200,7 +205,7 @@ class Live:
   def let_go(self):
     if self.carry and self.carry.held:
       self.carry.drop()
-      print("drop", flush=True)
+      self.did("drop")
 
   def feed(self, s):
     if s.roll is not None or s.hand_x is not None:
@@ -225,7 +230,7 @@ class Live:
       if not self.desktop.locked():
         self.desktop.switch("+1" if (side == "right") != self.options["reverse"] else "-1")
         self.switches += 1
-        print(f"tilt {side}", flush=True)
+        self.did(f"tilt {side}")
         self.state.show(side=side, progress=1, switches=self.switches)
       return
     if self.tilt.side:
@@ -248,6 +253,14 @@ class Live:
         self.let_go_of_sides()
         self.state.show(hand="", palm=0, box=None)
 
+  def aim(self, camera, s):
+    """What to look for in the next picture."""
+    if self.grab:
+      # Both in every picture would make a carried window follow only 15 times a second.
+      camera.face = not (self.grab.engaged or self.stretch.armed or self.stretch.holding)
+      camera.hand = self.grab.interested or self.stretch.interested or not camera.hand
+      camera.hands = self.hands(s)
+
   def look(self):
     with self.camera(self.options["camera"], hand=bool(self.grab)) as camera:
       checked = opened = self.clock()
@@ -258,11 +271,7 @@ class Live:
       slow = 0
       for s in camera.samples(self.skip):
         self.feed(s)
-        if self.grab:
-          # Both in every picture would make a carried window follow only 15 times a second.
-          camera.face = not (self.grab.engaged or self.stretch.armed or self.stretch.holding)
-          camera.hand = self.grab.interested or self.stretch.interested or not camera.hand
-          camera.hands = self.hands(s)
+        self.aim(camera, s)
         now = self.clock()
         if now - checked < self.CHECK:
           continue
@@ -288,11 +297,18 @@ class Live:
       print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown, {self.stretched} stretched", flush=True)
 
 
-def run() -> int:
+def run(practice=None, stay=True) -> int:
+  """The background program: the guided practice when it is asked for, and then what always runs."""
   state = State()
+  # Sent by the buttons of the practice, which can be a moment late.
+  for name in (signal.SIGUSR1, signal.SIGUSR2):
+    signal.signal(name, signal.SIG_IGN)
   try:
     options = settings()
-    Live(options, Hyprland(), state).run()
+    if practice:
+      practice(dict(options), Hyprland(), state).run()
+    if stay:
+      Live(options, Hyprland(), state).run()
   except KeyboardInterrupt:
     return 0
   except Exception as error:
@@ -309,9 +325,18 @@ def run() -> int:
     state.show(phase="off", side="", progress=0, hand="", palm=0, box=None)
 
 
+def end_practice():
+  """Its windows close, and the person is back where they were."""
+  path = runtime_folder() / "learn.json"
+  page = read_json(path) or {}
+  if page.get("on"):
+    write_json(path, dict(on=False))
+    Hyprland().ask(f'dispatch hl.dsp.focus({{ workspace = "{page["home"]}" }})')
+
+
 def clean() -> int:
   """After the background program ended in any way, even killed: the camera as it was, and the bar says off."""
-  for step in (restore_controls, lambda: Carry(Hyprland()).drop()):
+  for step in (restore_controls, lambda: Carry(Hyprland()).drop(), end_practice):
     try:
       step()
     except Exception as error:

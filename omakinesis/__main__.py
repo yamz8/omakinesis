@@ -170,7 +170,10 @@ def main():
   watch = sub.add_parser("watch", help="Try one movement freely until stopped")
   watch.add_argument("kind", choices=KINDS)
   watch.add_argument("--seconds", type=float, default=600)
-  sub.add_parser("run", help="What `on` starts in the background")
+  run = sub.add_parser("run", help="What `on` and `learn` start in the background")
+  run.add_argument("--learn", action="store_true", help="The guided practice, on practice windows")
+  run.add_argument("--stay", action="store_true", help="Leave camera control on after the practice")
+  run.add_argument("--save", action="store_true", help="Write the measurements of the practice down in runs/, as numbers")
   sub.add_parser("clean", help="What runs after it ends")
   sub.add_parser("check", help="Show what the camera gives the tracking")
   args = parser.parse_args()
@@ -178,6 +181,15 @@ def main():
   # Closing the terminal must still put the camera's settings back.
   for name in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(name, signal.default_int_handler)
+  if args.verb == "run" and args.learn:
+    from . import live
+    from .learn import Practice, listen
+
+    def practice(options, desktop, state):
+      p = Practice(options, desktop, state, save=args.save)
+      listen(p)
+      return p
+    return live.run(practice, args.stay)
   if args.verb in ("run", "clean"):
     from . import live
     return getattr(live, args.verb)()
