@@ -5,7 +5,7 @@ Work on the computer with movement, seen by the laptop camera. Each movement is 
 - **tilt** (on): tilt your head to switch workspaces, ear toward the right shoulder for the next one, left for the previous one. A ring fills while you hold the tilt; straighten up before it is full and nothing happens.
 - **grab** (off): hold up an open palm and a border closes around the active window. Close your hand to pick the window up and move it; the place where it would land is marked. Open your hand to put it down there. Taking the hand away also puts it down.
   Let go in the middle of a sideways flick, or let the flick take your hand out of the picture, and the window is thrown: it goes to the next or previous workspace and you go with it, like a four-finger swipe on the touchpad.
-  Hold up both hands, open, and move them apart: the window goes full screen. Move them together and it goes back. Start with your palms against each other or already apart, and hold still until the border closes.
+  Use both hands to change its size: hold them up open until the border closes, then close them to take the window by its two sides. Pull apart and it grows while its neighbours make room; all the way is full screen. Push together and it shrinks, or comes back from full screen. Open your hands and it stays like that.
 
 ```
 omakinesis on | off | toggle | status
@@ -78,6 +78,6 @@ rm ~/.local/bin/omakinesis ~/.config/omarchy/plugins/yamz8.omakinesis ~/.config/
 
 ## Cameras
 
-Nothing is tuned for one camera. When it starts, it takes the camera's fastest mode near 640x480, measures how many pictures really arrive, and keeps the camera's automatic exposure as long as that keeps up. In a dim room it sets the exposure by hand instead: as long as fits in one picture and in the flicker of the lamps, with as much gain as this camera needs, read from the camera's own ranges. Whatever it changes is put back when it stops, also after a crash. Hand movement is counted in hand sizes, so it feels the same near a wide lens and far from a narrow one. Very near the camera a smaller movement is enough, because the hand would leave the picture.
+Nothing is tuned for one camera. When it starts, it takes the camera's fastest mode near 800x600, measures how many pictures really arrive, and keeps the camera's automatic exposure as long as that keeps up. In a dim room it sets the exposure by hand instead: as long as fits in one picture and in the flicker of the lamps, with as much gain as this camera needs, read from the camera's own ranges. Whatever it changes is put back when it stops, also after a crash. Hand movement is counted in hand sizes, so it feels the same near a wide lens and far from a narrow one. Very near the camera a smaller movement is enough, because the hand would leave the picture.
 
 Tried on a Logitech C505 at 30 pictures a second in a lit room. A Dell built-in camera worked with the earlier fixed settings and has not been tried again since. Faster cameras are chosen by the same rule but have not been tried either.

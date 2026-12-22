@@ -1,5 +1,5 @@
-"""Pick up the active window, carry it with the hand, and put it down or throw it to the next workspace. Or make it
-full screen with both hands."""
+"""Pick up the active window, carry it with the hand, and put it down or throw it to the next workspace. Or take
+it by its sides with both hands, and stretch it."""
 
 import json
 import time
@@ -14,11 +14,14 @@ class Carry:
   FLIGHT = 0.08  # seconds a thrown window gets to leave the screen before the workspace changes
   FRAME = 0.03   # seconds until Hyprland has surely drawn once
   EDGE = 6       # pixels that keep the border of a whole screen on the screen
+  SMALLEST = 0.4  # of its size, for a window that both hands push together
+  WIDEST = 0.8    # of the screen, for one they pull apart; more would crush its neighbours, and full screen comes next
 
   def __init__(self, desktop, sleep=time.sleep):
     self.ask, self.sleep = desktop.ask, sleep
     self.path = runtime_folder() / "held.json"  # so that a window still goes back if this program is killed
     self.held = read_json(self.path)
+    self.sides = None  # the window that both hands hold
 
   def _get(self, what):
     return json.loads(self.ask(f"j/{what}"))
@@ -48,28 +51,79 @@ class Carry:
     width, height = m["width"] / m["scale"], m["height"] / m["scale"]
     return (height, width) if m["transform"] % 2 else (width, height)
 
-  def stretch(self, change):
-    """What the border shows while both hands are up: the active window, growing to the whole screen as the hands go
-    apart, and a full screen window shrinking as they come together. None without a window."""
-    w = self._get("activewindow")
-    if not w:
-      return None
-    m = self._monitor(w)
-    width, height = self._screen(m)
-    whole = [self.EDGE, self.EDGE, width - 2 * self.EDGE, height - 2 * self.EDGE]
-    if w["fullscreen"]:
-      start, end, part = whole, [width / 5, height / 5, width * 3 / 5, height * 3 / 5], -change
-    else:
-      start, end, part = [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]], whole, change
-    return [round(a + (b - a) * max(0, part)) for a, b in zip(start, end)]
+  def around(self):
+    """Where the active window is on its screen: left, top, width, height. A whole screen is drawn just inside its edge."""
+    if w := self._get("activewindow"):
+      m = self._monitor(w)
+      if w["fullscreen"]:
+        width, height = self._screen(m)
+        return [self.EDGE, self.EDGE, round(width) - 2 * self.EDGE, round(height) - 2 * self.EDGE]
+      return [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]]
 
-  def fill(self, on) -> bool:
-    """Full screen on or off, like Super+F. False when there was nothing to change."""
+  def hold(self) -> bool:
+    """Take the active window by its two sides."""
     w = self._get("activewindow")
-    if not w or bool(w["fullscreen"]) == on:
+    if not w or w["pinned"]:
       return False
-    mode = "maximized" if w["fullscreen"] == 1 else "fullscreen"
-    return self.ask(f'dispatch hl.dsp.window.fullscreen({{ window = "address:{w["address"]}", mode = "{mode}", action = "{"set" if on else "unset"}" }})') == "ok"
+    m = self._monitor(w)
+    left, top, right, bottom = m["reserved"]
+    width, height = self._screen(m)
+    self.sides = dict(address=w["address"], floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
+                      mode="maximized" if w["fullscreen"] == 1 else "fullscreen", size=w["size"], signs=[0, 0],
+                      center=[w["at"][i] + w["size"][i] / 2 for i in (0, 1)], room=[width - left - right, height - top - bottom])
+    return True
+
+  def pull(self, part) -> bool:
+    """Its size, from how far the hands went apart: 1 is full screen, and less than 0 makes it smaller. A window that
+    was full screen only goes back to its place. False when the window is gone."""
+    h = self.sides
+    if self._get("activewindow").get("address") != h["address"]:
+      return False
+    # The way back is a little further, or a hand that trembles would switch it on and off.
+    full = part > (-0.4 if h["full"] else -0.2) if h["began"] else part >= (0.75 if h["full"] else 1)
+    if full != h["full"]:
+      if full and not h["began"]:
+        self._grow(h["size"])  # so that it comes back to the place and size it had
+      h["full"] = full
+      self.ask(f'dispatch hl.dsp.window.fullscreen({{ window = "address:{h["address"]}", mode = "{h["mode"]}", action = "{"set" if full else "unset"}" }})')
+    if not full and not h["began"]:
+      part = max(-1, min(1, part))
+      self._grow([a + (max(a, b * self.WIDEST) - a) * part if part > 0 else a * (1 + part * (1 - self.SMALLEST)) for a, b in zip(h["size"], h["room"])])
+    return True
+
+  def _grow(self, size):
+    h = self.sides
+    target = f'window = "address:{h["address"]}"'
+    if h["floating"]:
+      self.ask(f'dispatch hl.dsp.window.resize({{ {target}, x = {round(size[0])}, y = {round(size[1])} }})')
+      self.ask(f'dispatch hl.dsp.window.move({{ {target}, x = {round(h["center"][0] - size[0] / 2)}, y = {round(h["center"][1] - size[1] / 2)} }})')
+      return
+    for axis in (0, 1):
+      # A step moves the line between two tiles, so on its far side the window gets smaller. Which side it is on
+      # shows in what the first step does.
+      for _ in range(2):
+        now = self._get("activewindow")["size"][axis]
+        step = round(size[axis] - now)
+        if abs(step) < 3:
+          break
+        by = [0, 0]
+        by[axis] = step * (h["signs"][axis] or 1)
+        self.ask(f'dispatch hl.dsp.window.resize({{ {target}, x = {by[0]}, y = {by[1]}, relative = true }})')
+        moved = self._get("activewindow")["size"][axis] - now
+        if h["signs"][axis] or not moved:
+          break
+        h["signs"][axis] = 1 if moved * step > 0 else -1
+
+  def leave(self) -> str:
+    """Let go of both sides. The window stays as it is; says what became of it."""
+    h, self.sides = self.sides, None
+    if h["full"] != h["began"]:
+      return "full screen" if h["full"] else "back from full screen"
+    now = self._get("activewindow")
+    if h["full"] or now.get("address") != h["address"]:
+      return "the same"
+    change = now["size"][0] * now["size"][1] - h["size"][0] * h["size"][1]
+    return "bigger" if change > 0 else "smaller" if change < 0 else "the same"
 
   def lift(self) -> bool:
     w = self._next()

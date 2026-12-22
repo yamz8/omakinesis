@@ -82,7 +82,7 @@ Item {
     Item {
       id: frame
       property bool gliding: false
-      readonly property bool landing: root.hand === "holding" || root.hand === "spread"
+      readonly property bool landing: root.hand === "holding"
       readonly property real line: Style.space(3)
       // How much of the border is there: it grows from the corners and closes when the palm has been held.
       property real closed: root.hand === "palm" ? root.palm : root.hand === "" ? 0 : 1

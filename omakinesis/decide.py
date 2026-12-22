@@ -299,6 +299,12 @@ class Grab:
     self._turning = t if self._turning is None else self._turning
     return t - self._turning >= self.sure
 
+  def ready(self, s: Sample):
+    """Armed without the wait: this hand has been seen open, next to another one."""
+    self.reset()
+    self.armed, self.progress, self._palm = True, 1.0, s.t
+    self._at, self._seen, self._size = (s.hand_x, s.hand_y or 0.0), s.t, s.hand_size or self.USUAL
+
   def feed(self, s: Sample) -> str | None:
     if s.hand_x is None or s.reach is None or not self._same_hand(s):
       if self._seen is not None:
@@ -377,64 +383,95 @@ class Grab:
     return None if not held else f"throw-{thrown}" if thrown else "drop"
 
 
-class Spread:
-  """Two open hands held still arm it, and moving them apart or together then fires once.
+class Stretch:
+  """Two open palms arm it, closing both hands takes the window by its sides, and opening them lets go.
 
-  Everything is counted in hand sizes. The first real tries went between a half and four of them, in under a second.
-  Hands that are together are often pressed against each other, and then no palm faces the camera: there only the
-  stretched fingers count, and moving apart has to end with both palms in view.
+  In between `pull` says how far the hands went apart since then: 1 is all the way, below 0 they came together.
   """
 
   OPENED = 1.5  # reach of a hand with stretched fingers
 
-  def __init__(self, arm=0.4, still=0.6, far=1.5, near=1.3, within=1.0, level=1.5, blink=0.15, lost=0.6, fresh=0.8):
-    self.arm, self.still, self.far, self.near, self.within = arm, still, far, near, within
-    self.level, self.blink, self.lost, self.fresh = level, blink, lost, fresh
+  def __init__(self, arm=0.5, blink=0.15, level=1.5, closed=1.15, opened=1.35, sure=0.08, alone=0.3, fresh=0.8, lost=0.8,
+               gone=0.2, far=2.2):
+    self.arm, self.blink, self.level, self.closed, self.opened = arm, blink, level, closed, opened
+    self.sure, self.alone, self.fresh, self.lost, self.gone = sure, alone, fresh, lost, gone
+    self.far = far  # hand sizes of at most Grab.NEAR for all the way: a quarter of the picture for a near hand
     self.reset()
 
   def reset(self):
-    self.armed = False
-    self.progress = self.change = 0.0  # change: from -1, together, to 1, apart
-    self._trail = []
-    self._still_from = self._seen = self._size = None
-    self._palms = self._ready = self._open = -1e9
+    self.armed = self.holding = False
+    self.progress = self.pull = 0.0
+    self._since = self._palms = self._seen = self._turning = self._single = self._start = None
+    self._trail, self._outside = [], False
 
   @property
   def interested(self) -> bool:
-    return self.armed or self._still_from is not None
+    return self.armed or self.holding or self._since is not None
+
+  def _missing(self, t) -> str | None:
+    if self._seen is None:
+      return None
+    away = t - self._seen
+    if not self.holding:
+      if away > (self.fresh if self.armed else self.blink * 2):
+        self.reset()
+      return None
+    # Near the camera a wide pull takes a hand out of the picture, and that is as far apart as it gets.
+    if away > self.gone and self._outside and self.pull > 0.25 and self._trail[-1][1] - self._trail[0][1] > 0.02:
+      self.pull = 1.0
+    if away <= self.lost:
+      return None
+    self.holding = False
+    return "release"
 
   def feed(self, s: Sample) -> str | None:
     if s.hand_x is None or s.reach is None or s.other is None:
-      if self._seen is not None and s.t - self._seen > self.lost:
-        self.reset()
-      return None
+      return self._missing(s.t)
     x, y, size, palm, reach = s.other
-    self._seen = s.t
-    if not self.armed:
-      self._size = ((s.hand_size or Grab.USUAL) + (size or Grab.USUAL)) / 2
-    gap = abs(s.hand_x - x) / self._size
-    level = abs((s.hand_y or 0.0) - (y or 0.0)) <= self.level * self._size
-    if level and min(s.reach, reach) > self.OPENED:
-      self._open = s.t
-      if s.palm and palm:
-        self._palms = s.t
-      if s.palm and palm or gap < self.near:
-        self._ready = s.t
-    # A picture that misreads a hand for a moment is nothing, and a moving hand is misread more often.
-    if s.t - self._open > 2 * self.blink or s.t - self._ready > (self.fresh if self.armed else self.blink):
+    mean = ((s.hand_size or Grab.USUAL) + (size or Grab.USUAL)) / 2
+    gap, t = abs(s.hand_x - x), s.t
+    if gap < 0.3 * mean and self.holding and self._start > mean:
+      return self._missing(t)  # one hand, found twice
+    self._seen = t
+    if self.holding:
+      if min(s.reach, reach) > self.opened:
+        self._turning = self._turning or t
+        if t - self._turning >= self.sure:
+          self.holding = False
+          return "release"
+        return None
+      self._turning = None
+      # An opening hand shifts a little, and that must not change the window.
+      if max(s.reach, reach) < (self.closed + self.opened) / 2 + 0.1:
+        self._trail = [p for p in self._trail if t - p[0] <= 0.3] + [(t, gap)]
+        self.pull = (self._filter.feed(t, gap) - self._start) / self._unit
+        self._outside = max(s.hand_x, x) + mean / 2 > 1 or min(s.hand_x, x) - mean / 2 < 0
+      return None
+    if self.armed:
+      if max(s.reach, reach) < self.closed:
+        self._turning = self._turning or t
+        if t - self._turning >= self.sure:
+          self.reset()
+          self.holding, self._seen, self._start = True, t, gap
+          self._unit = min(mean, Grab.NEAR) * self.far
+          self._filter, self._trail = Steady(), [(t, gap)]
+          self._filter.feed(t, gap)
+          return "hold"
+        return None
+      self._turning = None
+      if s.reach < self.closed and reach > self.OPENED:
+        self._single = self._single or t
+        if t - self._single >= self.alone:
+          self.reset()
+          return "one"
+        return None
+      self._single = None
+    # One of two palms is often not recognized in a picture, though its fingers are clearly stretched.
+    both = min(s.reach, reach) > self.OPENED and (s.palm or palm) and abs((s.hand_y or 0.0) - (y or 0.0)) <= self.level * mean
+    if both:
+      self._palms, self._since = t, self._since or t
+      self.progress = min(1.0, (t - self._since) / self.arm)
+      self.armed = self.armed or self.progress >= 1.0
+    elif self._palms is not None and t - self._palms > (self.fresh if self.armed else self.blink):
       self.reset()
-      return None
-    if not self.armed:
-      if self._still_from is None or abs(gap - self._still_from[1]) > self.still:
-        self._still_from = (s.t, gap)
-      self.progress = min(1.0, (s.t - self._still_from[0]) / self.arm)
-      if self.progress >= 1.0:
-        self.armed, self._trail = True, [(s.t, gap)]
-      return None
-    self._trail = [p for p in self._trail if s.t - p[0] <= self.within] + [(s.t, gap)]
-    self.change = max(-1.0, min(1.0, (gap - self._trail[0][1]) / self.far))
-    if abs(self.change) < 1.0 or self.change > 0 and s.t - self._palms > self.blink:
-      return None
-    wide = self.change > 0
-    self.reset()
-    return "wide" if wide else "narrow"
+    return None

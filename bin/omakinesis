@@ -113,7 +113,7 @@ turn_on() {
   if enabled grab; then
     echo "Grab: hold up an open palm, close your hand, move the window, open your hand."
     echo "Throw: flick a window sideways and let go, and it goes to the next workspace."
-    echo "Full screen: hold up both open hands and move them apart. Together puts the window back."
+    echo "Stretch: hold up both open hands, close them, and pull apart or push together. All the way apart is full screen."
   fi
 }
 

@@ -88,13 +88,13 @@ def modes(device) -> list[tuple[str, int, int, float]]:
 
 
 def best_mode(offered) -> tuple[str, int, int, float] | None:
-  """The fastest, then the one nearest to 640x480, which is all the tracking needs. A larger picture only costs
-  time, and one much smaller loses the hand."""
+  """The fastest, then the one nearest to 800x600. The tracking needs no more than 640x480, but a camera can cut the
+  sides off for that: a Logitech C505 shows 15% less than in 800x600, and near hands leave the picture sooner."""
   usable = [m for m in offered if m[0] in COLOR]
   enough = [m for m in usable if m[1] >= 640 and m[2] >= 480 and m[1] * m[2] <= 1280 * 720] or usable
   if not enough:
     return None
-  return max(enough, key=lambda m: (m[3], -abs(m[1] * m[2] - 640 * 480), m[0] == "MJPG"))
+  return max(enough, key=lambda m: (m[3], -abs(m[1] * m[2] - 800 * 600), m[0] == "MJPG"))
 
 
 def controls(device) -> dict[str, dict]:
