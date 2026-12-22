@@ -179,10 +179,16 @@ class time:  # a clock that only the pretend camera moves
   def sleep(seconds): time.now += seconds + 1e-5
 track.time = time
 class Capture:
-  def __init__(self, *_): calls.append("open")
+  def __init__(self, *_):
+    calls.append("open")
+    self.mute = room.get("mute", 0) > 0
+    room["mute"] = room.get("mute", 0) - 1
   def isOpened(self): return True
   def set(self, *_): pass
   def grab(self):
+    if self.mute or room.get("frozen"):
+      time.sleep(3)
+      return False
     by_hand = state["auto_exposure"] != 3
     time.sleep(.004 if by_hand and not room.get("busy") else room["delay"])
     return True
@@ -190,7 +196,7 @@ class Capture:
     by_hand = state["auto_exposure"] != 3
     light = 120 if not room["dark"] else min(110, 4 * state["gain"] * state["exposure_time_absolute"] / 300 * room.get("lamp", 2)) if by_hand else 120
     return True, np.full((48, 64, 3), light, np.uint8)
-  def read(self): self.grab(); return self.retrieve()
+  def read(self): return self.grab(), self.retrieve()[1]
   def release(self):
     calls.append("release")
     if room.get("broken"): raise OSError("camera unplugged")
@@ -238,6 +244,21 @@ assert state == OWN, "the next run restores what a killed one left behind"
 c = track.Camera(); room["impatient"] = True
 c.close(); room["impatient"] = False
 assert state == OWN and calls[-2:] == ["release", "models closed"], "pressing Ctrl+C again does not stop the cleanup"
+room["mute"], began, opened = 1, time.now, calls.count("open")
+with track.Camera() as c: pass
+assert calls.count("open") - opened == 2 and time.now - began < 6, "a camera that opens without pictures is opened again"
+room["mute"] = 9
+try: track.Camera()
+except RuntimeError as error: assert "not sending pictures" in str(error)
+else: raise AssertionError("a camera that never sends pictures is said")
+room["mute"] = 0
+with track.Camera() as c:
+  room["frozen"], began = True, time.now
+  try: next(c.samples())
+  except RuntimeError: assert time.now - began < 12, "a camera that stops is noticed soon"
+  else: raise AssertionError("pictures from a frozen camera")
+room["frozen"] = False
+assert state == OWN
 before = os.fstat(2).st_ino
 c = track.Camera(); room["broken"] = True
 quiet = os.dup(c.stderr); os.dup2(os.open(os.devnull, os.O_WRONLY), c.stderr)

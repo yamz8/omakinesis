@@ -12,6 +12,9 @@ import time
 from . import cameras
 from .decide import Sample
 
+# Seconds that OpenCV waits for a picture, 10 by itself. It has to be known before OpenCV is loaded.
+os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "3")
+
 MODELS = Path(__file__).resolve().parents[1] / "models"
 RIGHT_EYE, LEFT_EYE = 33, 263  # outer corners, the person's own right and left
 
@@ -186,13 +189,20 @@ class Camera:
     fourcc, width, height, self.promised = cameras.best_mode(cameras.modes(self.device)) or ("MJPG", 640, 480, 30.0)
     self.size = (width, height)
     self.measure = Measure(face, hand)
-    self.cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
-    if not self.cap.isOpened():
-      raise RuntimeError(f"Could not open the camera {self.name}. Another app may be using it.")
-    self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
-    self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    self.cap.set(cv2.CAP_PROP_FPS, self.promised)
+    for _ in range(3):
+      self.cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+      if not self.cap.isOpened():
+        raise RuntimeError(f"Could not open the camera {self.name}. Another app may be using it.")
+      self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+      self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+      self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+      self.cap.set(cv2.CAP_PROP_FPS, self.promised)
+      if self.cap.grab():
+        break
+      # A webcam can open and then never send a picture: a Logitech C505 did in 4 of 15 tries. Opening it again helps.
+      self.cap.release()
+    else:
+      raise RuntimeError(f"The camera {self.name} is not sending pictures.")
     self._settle()
 
   def _pace(self, count) -> tuple[float, float]:
@@ -278,14 +288,15 @@ class Camera:
     """Measures each picture, except those that skip() says to let pass."""
     misses = quick = dropped = 0
     since = changing = None
+    last = time.monotonic()
     while True:
       began = time.monotonic()
       if not self.cap.grab():
         misses += 1
-        if misses > 30:
+        if misses > 30 or began - last > 5:
           raise RuntimeError("The camera stopped sending pictures.")
         continue
-      now = time.monotonic()
+      now = last = time.monotonic()
       self.pictures += 1
       misses = 0
       # Pictures that were already waiting are old. One is fine, but two in a row mean the measuring is slower
