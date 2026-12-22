@@ -58,8 +58,8 @@ class Measure:
     from mediapipe.tasks.python import BaseOptions, vision
 
     self.cv2, self.mp, self.last_ms = cv2, mp, -1
-    self.face = self.hand = None
-    self.recent = []
+    self.face = self.hand = self.both = None
+    self.recent, self.last_hand = [], None
     self.picture, self.eyes, self.palm_at = None, None, None  # what the window draws, mirrored
     video = vision.RunningMode.VIDEO
     if face:
@@ -67,8 +67,9 @@ class Measure:
         base_options=BaseOptions(model_asset_path=str(MODELS / "face_landmarker.task")),
         running_mode=video, output_facial_transformation_matrixes=True))
     if hand:
-      self.hand = vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODELS / "gesture_recognizer.task")), running_mode=video))
+      # Looking for a second hand that is not there takes twice as long, so each number has its own.
+      self.hand, self.both = (vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
+        base_options=BaseOptions(model_asset_path=str(MODELS / "gesture_recognizer.task")), running_mode=video, num_hands=n)) for n in (1, 2))
 
   def brighten(self, frame, light):
     """Stretch a dark picture. Only when it is very dark, average three first: that calms the noise which hides
@@ -84,7 +85,7 @@ class Measure:
     table = (np.clip(np.arange(766) / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
     return table[total]
 
-  def sample(self, frame, t, dim=False, face=True, hand=True) -> Sample:
+  def sample(self, frame, t, dim=False, face=True, hand=True, hands=1) -> Sample:
     light = float(frame[::8, ::8].mean())
     if dim:
       frame = self.brighten(frame, light)
@@ -100,21 +101,33 @@ class Measure:
         s.yaw = matrix_yaw(r.facial_transformation_matrixes[0])
         self.eyes = [(1 - points[i].x, points[i].y) for i in (LEFT_EYE, RIGHT_EYE)]
     if self.hand and hand:
-      r = self.hand.recognize_for_video(image, ms)
-      if r.hand_landmarks:
-        s.hand_x = 1 - r.hand_landmarks[0][9].x  # middle knuckle, mirrored to the person's side
-        self.palm_at = (s.hand_x, r.hand_landmarks[0][9].y)
-        s.hand_y = self.palm_at[1] * frame.shape[0] / frame.shape[1]
-        s.hand = r.handedness[0][0].category_name
-        s.pose = r.gestures[0][0].category_name if r.gestures else ""
+      r = (self.both if hands == 2 else self.hand).recognize_for_video(image, ms)
+      tall = frame.shape[0] / frame.shape[1]
+      def at(i):  # middle knuckle, mirrored to the person's side
+        return 1 - r.hand_landmarks[i][9].x, r.hand_landmarks[i][9].y * tall
+      def size(i):
+        wrist, knuckle = r.hand_landmarks[i][0], r.hand_landmarks[i][9]
+        return math.hypot(wrist.x - knuckle.x, (wrist.y - knuckle.y) * tall)
+      def pose(i):
+        return r.gestures[i][0].category_name if len(r.gestures) > i and r.gestures[i] else ""
+      # The order of two hands can change from one picture to the next, so the one that was followed stays first.
+      order = sorted(range(len(r.hand_landmarks)), key=lambda i: math.dist(at(i), self.last_hand) if self.last_hand else i)
+      if order:
+        i = order[0]
+        s.hand_x, s.hand_y = self.last_hand = at(i)
+        self.palm_at = (s.hand_x, r.hand_landmarks[i][9].y)
+        s.hand, s.pose, s.hand_size = r.handedness[i][0].category_name, pose(i), size(i)
         s.palm = s.pose == "Open_Palm"
-        s.pinch, s.reach = hand_shape(r.hand_world_landmarks[0])
-        wrist, knuckle = r.hand_landmarks[0][0], r.hand_landmarks[0][9]
-        s.hand_size = math.hypot(wrist.x - knuckle.x, (wrist.y - knuckle.y) * frame.shape[0] / frame.shape[1])
+        s.pinch, s.reach = hand_shape(r.hand_world_landmarks[i])
+      else:
+        self.last_hand = None
+      if len(order) > 1:
+        i = order[1]
+        s.other = (*at(i), size(i), pose(i) == "Open_Palm", hand_shape(r.hand_world_landmarks[i])[1])
     return s
 
   def close(self):
-    for model in (self.face, self.hand):
+    for model in (self.face, self.hand, self.both):
       if model:
         model.close()
 
@@ -169,6 +182,7 @@ class Camera:
     self.promised = self.rate = 30.0
     self.pictures = 0
     self.face = self.hand = True  # what to look for in the next picture; each costs about 30 ms
+    self.hands = 1
     self._kept = {}
     try:
       quiet = os.open(os.devnull, os.O_WRONLY)
@@ -311,7 +325,7 @@ class Camera:
       ok, frame = self.cap.retrieve()
       if not ok:
         continue
-      s = self.measure.sample(frame, now, self.dim, self.face, self.hand)
+      s = self.measure.sample(frame, now, self.dim, self.face, self.hand, self.hands)
       # The light changes over a day. A dark picture is brightened and a bright one is not, whoever sets the
       # exposure, and each change has to last a second.
       other = s.light > BRIGHT if self.dim else BLACK <= s.light < DIM

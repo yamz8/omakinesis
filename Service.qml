@@ -21,7 +21,7 @@ Item {
   property real progress: 0
   property bool done: false
   readonly property bool tilting: side !== "" || done
-  property string hand: ""  // palm, ready or holding
+  property string hand: ""  // palm, ready, holding, or spread for both hands
   property real palm: 0
   property var box: null  // the window or the landing place: left, top, width, height
   readonly property bool boxed: hand !== "" && box !== null
@@ -45,9 +45,9 @@ Item {
     }
     side = nextSide
     palm = Number(next.palm) || 0
-    var nextHand = ["palm", "ready", "holding"].indexOf(next.hand) >= 0 ? next.hand : ""
+    var nextHand = ["palm", "ready", "holding", "spread"].indexOf(next.hand) >= 0 ? next.hand : ""
     // Only from one landing place to another. A new border is where it belongs at once.
-    frame.gliding = nextHand === "holding" && hand === "holding" && box !== null
+    frame.gliding = (nextHand === "holding" && hand === "holding" || nextHand === "spread" && (hand === "spread" || hand === "ready")) && box !== null
     box = Array.isArray(next.box) && next.box.length === 4 ? next.box : null
     hand = nextHand
   }
@@ -82,7 +82,7 @@ Item {
     Item {
       id: frame
       property bool gliding: false
-      readonly property bool landing: root.hand === "holding"
+      readonly property bool landing: root.hand === "holding" || root.hand === "spread"
       readonly property real line: Style.space(3)
       // How much of the border is there: it grows from the corners and closes when the palm has been held.
       property real closed: root.hand === "palm" ? root.palm : root.hand === "" ? 0 : 1

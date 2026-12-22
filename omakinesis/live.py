@@ -10,7 +10,7 @@ import time
 import traceback
 
 from .carry import Carry
-from .decide import Grab, Sample, Tilt
+from .decide import Grab, Sample, Spread, Tilt
 from .track import SLOW, Camera, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
@@ -79,21 +79,24 @@ class Live:
   ALONE = 5.0     # seconds without a face before looking less often
   CALM = 1.5      # seconds of a still head that set the center
   RETRY = 300.0   # seconds between attempts to speed up a camera that became slow
+  SECOND = 0.2    # seconds between looks for a second hand while a palm is up
 
   def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep, carry=Carry):
     self.options, self.desktop, self.state = options, desktop, state
     self.camera, self.clock, self.sleep = camera, clock, sleep
     self.tilt = None
     self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
+    self.spread = Spread()
+    self.looked = self.paired = self.opened = -1.0
     self.still = []
     self.rate = 30.0
     self.seen = self.measured = 0.0
-    self.switches = self.cancelled = self.grabs = self.throws = 0
+    self.switches = self.cancelled = self.grabs = self.throws = self.fills = 0
 
   def skip(self) -> bool:
     """A still head needs 10 pictures a second, a moving one or a hand all of them, and an empty chair 3."""
     now = self.clock()
-    if self.grab and self.grab.interested:
+    if self.grab and (self.grab.interested or self.spread.interested):
       return False
     if now - self.seen > self.ALONE:
       wanted = 3
@@ -124,8 +127,44 @@ class Live:
       self.tilt = Tilt(angle=self.options["angle"], hold=self.options["hold"])
       self.tilt.center(statistics.median(rolls), statistics.median(yaws))
 
+  def hands(self, s) -> int:
+    """How many hands to look for in the next picture. A second one matters only next to an open one, and looking
+    for it when it isn't there would make a grab slow."""
+    if s.reach and s.reach > Spread.OPENED:
+      self.opened = s.t
+    if self.grab.holding or not (self.grab.interested or self.spread.interested or s.t - self.opened < 0.5):
+      return 1
+    if s.t - self.paired >= 0.3:
+      if s.t - self.looked < self.SECOND:
+        return 1
+      self.looked = s.t
+    return 2
+
+  def both(self, s) -> bool:
+    """Two open palms that move apart for full screen and together for back. True while they are in charge."""
+    if self.grab.holding:
+      self.spread.reset()
+      return False
+    event = self.spread.feed(s)
+    if event:
+      self.state.show(hand="", palm=0, box=None)
+      if not self.desktop.locked() and self.carry.fill(event == "wide"):
+        self.fills += 1
+        print("full screen" if event == "wide" else "back from full screen", flush=True)
+      self.grab.reset()
+    elif self.spread.armed:
+      self.grab.reset()
+      box = self.carry.stretch(self.spread.change)
+      moving = abs(self.spread.change) > 0.15
+      self.state.show(hand="" if not box else "spread" if moving else "ready", palm=0, box=box)
+    return bool(event) or self.spread.armed
+
   def hand(self, s):
     """An open palm, a closed hand that carries the active window, and an open hand that lets go or throws it."""
+    if s.other:
+      self.paired = s.t
+    if self.both(s):
+      return
     event = self.grab.feed(s)
     if event == "grab" and not self.desktop.locked() and self.carry.lift():
       self.grabs += 1
@@ -141,7 +180,7 @@ class Live:
       self.let_go()  # the window was closed meanwhile
     hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
     # Around the window that would be taken, and then around the place where it would land.
-    box = self.carry.place() if self.carry.held else self.carry.target() if hand else None
+    box = self.carry.place() if self.carry.held else None if not hand else self.carry.stretch(0) if s.t - self.paired < 1 else self.carry.target()
     self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, grabs=self.grabs)
 
   def let_go(self):
@@ -154,7 +193,7 @@ class Live:
       self.seen = s.t
     if self.grab:
       self.hand(s)
-      if self.grab.engaged:
+      if self.grab.engaged or self.spread.armed:
         # Reaching out moves the head too, and a hand can hide the face.
         s = Sample(t=s.t, light=s.light)
     if not self.options["tilt"]:
@@ -192,6 +231,7 @@ class Live:
       if self.grab:
         self.let_go()
         self.grab.reset()
+        self.spread.reset()
         self.state.show(hand="", palm=0, box=None)
 
   def look(self):
@@ -206,8 +246,9 @@ class Live:
         self.feed(s)
         if self.grab:
           # Both in every picture would make a carried window follow only 15 times a second.
-          camera.face = not self.grab.engaged
-          camera.hand = self.grab.interested or not camera.hand
+          camera.face = not (self.grab.engaged or self.spread.armed)
+          camera.hand = self.grab.interested or self.spread.interested or not camera.hand
+          camera.hands = self.hands(s)
         now = self.clock()
         if now - checked < self.CHECK:
           continue
@@ -230,7 +271,7 @@ class Live:
           self.watch()
     finally:
       minutes = (self.clock() - began) / 60
-      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown", flush=True)
+      print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown, {self.fills} times full screen or back", flush=True)
 
 
 def run() -> int:

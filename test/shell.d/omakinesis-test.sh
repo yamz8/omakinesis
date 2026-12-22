@@ -202,7 +202,7 @@ class Capture:
     if room.get("broken"): raise OSError("camera unplugged")
 class Measure:
   def __init__(self, *_): pass
-  def sample(self, frame, t, dim, face, hand): return Sample(t=t, light=float(frame.mean()))
+  def sample(self, frame, t, dim, face, hand, hands): return Sample(t=t, light=float(frame.mean()))
   def close(self): calls.append("models closed")
 sys.modules["cv2"] = types.SimpleNamespace(VideoCapture=Capture, CAP_V4L2=0, CAP_PROP_FOURCC=0, CAP_PROP_FRAME_WIDTH=0, CAP_PROP_FRAME_HEIGHT=0, CAP_PROP_FPS=0, VideoWriter_fourcc=lambda *_: 0)
 def put(device, values):
@@ -430,6 +430,33 @@ def fall():
 assert fall() == ["drop"], "taking the hand down is not a throw"
 
 # Carrying, with a pretend Hyprland that tiles what is put down.
+
+# Both hands: apart for full screen, together for back. Shapes as in the first real tries.
+from omakinesis.decide import Spread
+SIDE = dict(reach=1.78)  # pressed together, no palm faces the camera
+def pair(*rows, size=.18):
+  """rows: (seconds, shape of both, hand sizes between them or (from, to)[, shape of the second])"""
+  d, t, out = Spread(), 0.0, []
+  for seconds, shape, gap, *second in rows:
+    n = round(seconds * 25)
+    for i in range(n):
+      g = gap[0] + (gap[1] - gap[0]) * i / n if isinstance(gap, tuple) else gap
+      o = second[0] if second else shape
+      other = None if o is None else (.5 + g * size / 2, .35, size, o.get("palm", False), o["reach"])
+      e = d.feed(Sample(t=t, hand_x=.5 - g * size / 2, hand_y=.35, hand_size=size, other=other, **shape))
+      out += [e] if e else []
+      t += 1 / 25
+  return out
+apart, together = [(.6, SIDE, .5), (.4, OPEN, (.5, 4)), (.2, OPEN, 4)], [(.6, OPEN, 4), (.4, OPEN, (4, .5)), (.2, SIDE, .5)]
+assert pair(*apart) == ["wide"] and pair(*together) == ["narrow"] and pair(*apart, *together) == ["wide", "narrow"]
+assert pair((.6, SIDE, .5), (.4, SIDE, (.5, 4)), (.3, SIDE, 4)) == [], "moving apart has to show both palms"
+assert pair((.6, SIDE, 3), (.4, SIDE, (3, .5)), (.3, SIDE, .5)) == [], "hands that are doing something else are not two palms"
+assert pair((.2, OPEN, 4), (.4, OPEN, (4, .5)), (.2, SIDE, .5)) == [], "it has to be held still first"
+assert pair((.6, OPEN, 4), (3, OPEN, (4, .5))) == [], "drifting together is not a movement"
+assert pair((.6, OPEN, 4), (.3, OPEN, 4, FIST), (.4, OPEN, (4, .5), FIST)) == [], "a closed hand grabs"
+assert pair((.6, OPEN, 4), (.2, OPEN, (4, 3)), (.2, OPEN, 3, None), (.3, OPEN, (2.5, .5))) == ["narrow"], "losing a hand for a moment does not matter"
+assert pair((.6, OPEN, 4), (1, OPEN, 4, None), (.3, OPEN, (2.5, .5))) == [], "one hand alone is not enough"
+
 from omakinesis.carry import Carry
 class Hypr:
   def __init__(self, **window):
@@ -479,6 +506,15 @@ assert place(-3, 0, floating=True) is None, "a floating window lands where it is
 layout = "scrolling"
 assert place(-3, 0) is None, "no promise where another layout decides"
 
+# Both hands: the border grows from the window to the whole screen, and full screen comes and goes once.
+c = Carry(h := Hypr())
+assert c.stretch(0) == [600, 30, 600, 640] and c.stretch(1) == [6, 6, 1188, 663] and c.stretch(-1) == c.stretch(0)
+assert not c.fill(False) and c.fill(True) and h.said == ['window.fullscreen({ window = "address:0xa", mode = "fullscreen", action = "set" })'], h.said
+c = Carry(h := Hypr(fullscreen=2))
+assert c.stretch(0) == [6, 6, 1188, 663] and c.stretch(-1)[2] == 720 and not c.fill(True) and c.fill(False) and '"unset"' in h.said[0]
+c = Carry(h := Hypr()); h.window = {}
+assert c.stretch(1) is None and not c.fill(True), "no window, nothing to do"
+
 # A throw goes to the next workspace, and the window comes in from the side where it left the last one.
 def throw(side, here=1, **window):
   h = Hypr(**window); h.here = h.window["workspace"]["id"] = here; h.other["workspace"] = h.window["workspace"]
@@ -503,7 +539,7 @@ assert '"off"' in h.said[-1], "a killed run's window is put down by the next"
 class Hand(Sitter):
   """segments: (seconds, roll, shape or None, x)"""
   face = hand = True
-  looked = []
+  hands, looked, pairs = 1, [], []
   def samples(self, skip):
     while self.segments:
       seconds, roll, shape, x = self.segments.pop(0)
@@ -514,6 +550,14 @@ class Hand(Sitter):
         at = x[0] + (x[1] - x[0]) * i / n if isinstance(x, tuple) else x
         if not skip():
           self.looked.append((self.face, self.hand))
+          self.pairs.append(self.hands)
+          if shape and "gap" in shape:
+            shape, gap = {k: v for k, v in shape.items() if k != "gap"}, shape["gap"]
+            far = gap[0] + (gap[1] - gap[0]) * i / n if isinstance(gap, tuple) else gap
+            seen = dict(shape, other=(at + far * .1, .4, .1, shape.get("palm", False), shape["reach"]) if self.hands == 2 else None)
+            yield Sample(t=now[0], light=50, **(dict(hand_x=at, hand_y=.4, **seen) if self.hand else {}))
+            shape = shape | dict(gap=gap)
+            continue
           yield Sample(t=now[0], roll=roll if self.face else None, yaw=0, light=50, **({} if shape is None or not self.hand else dict(hand_x=at, hand_y=.4, **shape)))
     raise KeyboardInterrupt
 class Arms:
@@ -527,6 +571,8 @@ class Arms:
   def throw(self, side): self.held = None; self.did.append(side); boxes.append(live.State.last["box"])
   def target(self): return [1, 1, 1, 1]
   def place(self): return [2, 2, 2, 2]
+  def stretch(self, change): return [3, 3, 3, 3]
+  def fill(self, on): boxes.append(live.State.last["box"]); self.did.append("full" if on else "back"); return True
 seen_away, l0 = [], [None]
 def reach(segments, desktop=None, **options):
   now[0] = 100.0
@@ -554,6 +600,17 @@ l, _ = reach(grabbing())
 assert [x for x in shown if x[0]] == [("palm", [1] * 4), ("ready", [1] * 4), ("holding", [2] * 4)] and shown[-1] == ("", None), shown
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (.5, 3, FIST, .5), (.25, 3, FIST, (.5, .8)), (.5, 3, OPEN, .8), (1, 3, None, 0)])
 assert l.carry.did == ["lift", "right"] and l.throws == 1 and boxes == [None], "the landing place is gone while the window flies"
+l, _ = reach([(4, 3, None, 0), (1.2, 3, SIDE | dict(gap=.5), .3), (.5, 3, OPEN | dict(gap=(.5, 4)), .3), (1.2, 3, OPEN | dict(gap=4), .3), (.5, 3, OPEN | dict(gap=(4, .5)), .3), (1, 3, None, 0)])
+assert l.carry.did == ["full", "back"] and l.fills == 2, l.carry.did
+assert boxes[-2:] == [None, None], "the border is gone before the window changes"
+Hand.pairs.clear(); reach(grabbing())
+assert 1 <= Hand.pairs.count(2) <= 14, f"one hand stays quick to follow: {Hand.pairs.count(2)}"
+Hand.pairs.clear(); reach([(4, 3, None, 0), (1, 3, OPEN, .5), (4, 3, FIST, .5)])
+assert 2 not in Hand.pairs[-100:], "nothing is looked for next to a hand that carries"
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN | dict(gap=4), .3), (.5, 3, FIST, .3), (.5, 3, FIST, .3), (.5, 3, OPEN, .3), (1, 3, None, 0)])
+assert "full" not in l.carry.did and "back" not in l.carry.did
+l, _ = reach([(4, 3, None, 0), (1, 3, OPEN | dict(gap=4), .3), (.5, 3, OPEN | dict(gap=(4, .5)), .3), (1, 3, None, 0)], Desktop(lambda: now[0] > 104.9 and now[0] < 106.4))
+assert l.carry.did == [], "a locked screen keeps its windows"
 live.State.show = real
 l, steps = reach(grabbing(25))
 assert l.carry.did == ["lift", "drop"] and steps == [], "leaning while carrying is not a tilt"

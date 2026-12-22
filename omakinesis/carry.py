@@ -1,4 +1,5 @@
-"""Pick up the active window, carry it with the hand, and put it down or throw it to the next workspace."""
+"""Pick up the active window, carry it with the hand, and put it down or throw it to the next workspace. Or make it
+full screen with both hands."""
 
 import json
 import time
@@ -12,6 +13,7 @@ class Carry:
 
   FLIGHT = 0.08  # seconds a thrown window gets to leave the screen before the workspace changes
   FRAME = 0.03   # seconds until Hyprland has surely drawn once
+  EDGE = 6       # pixels that keep the border of a whole screen on the screen
 
   def __init__(self, desktop, sleep=time.sleep):
     self.ask, self.sleep = desktop.ask, sleep
@@ -41,14 +43,40 @@ class Carry:
       m = self._monitor(w)
       return [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]]
 
+  def _screen(self, m):
+    """The size of a monitor as windows count it."""
+    width, height = m["width"] / m["scale"], m["height"] / m["scale"]
+    return (height, width) if m["transform"] % 2 else (width, height)
+
+  def stretch(self, change):
+    """What the border shows while both hands are up: the active window, growing to the whole screen as the hands go
+    apart, and a full screen window shrinking as they come together. None without a window."""
+    w = self._get("activewindow")
+    if not w:
+      return None
+    m = self._monitor(w)
+    width, height = self._screen(m)
+    whole = [self.EDGE, self.EDGE, width - 2 * self.EDGE, height - 2 * self.EDGE]
+    if w["fullscreen"]:
+      start, end, part = whole, [width / 5, height / 5, width * 3 / 5, height * 3 / 5], -change
+    else:
+      start, end, part = [w["at"][0] - m["x"], w["at"][1] - m["y"], *w["size"]], whole, change
+    return [round(a + (b - a) * max(0, part)) for a, b in zip(start, end)]
+
+  def fill(self, on) -> bool:
+    """Full screen on or off, like Super+F. False when there was nothing to change."""
+    w = self._get("activewindow")
+    if not w or bool(w["fullscreen"]) == on:
+      return False
+    mode = "maximized" if w["fullscreen"] == 1 else "fullscreen"
+    return self.ask(f'dispatch hl.dsp.window.fullscreen({{ window = "address:{w["address"]}", mode = "{mode}", action = "{"set" if on else "unset"}" }})') == "ok"
+
   def lift(self) -> bool:
     w = self._next()
     if not w:
       return False
     m = self._monitor(w)
-    width, height = m["width"] / m["scale"], m["height"] / m["scale"]
-    if m["transform"] % 2:
-      width, height = height, width
+    width, height = self._screen(m)
     left, top, right, bottom = m["reserved"]
     area = [m["x"] + left, m["y"] + top, m["x"] + width - right, m["y"] + height - bottom]
     size = w["size"]
