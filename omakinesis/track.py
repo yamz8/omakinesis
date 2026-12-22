@@ -122,6 +122,21 @@ def runtime_folder() -> Path:
   return folder
 
 
+def write_json(path, value) -> None:
+  """Replaced in one step, so that being killed halfway never leaves half a file."""
+  new = path.with_name(path.name + ".new")
+  new.write_text(json.dumps(value))
+  new.replace(path)
+
+
+def read_json(path):
+  """What was written there, or None. A file that can't be read must not stop every later start."""
+  try:
+    return json.loads(path.read_text())
+  except (OSError, ValueError):
+    return None
+
+
 def saved_controls(key) -> Path:
   """Where a camera's own settings wait while ours are in use, so that a crash can't lose them."""
   return runtime_folder() / f"{key}.controls.json"
@@ -133,9 +148,10 @@ def restore_controls(found=None) -> None:
   if waiting and found is None:
     found = cameras.connected()
   for saved in waiting:
+    values = read_json(saved)
     for camera in found:
-      if camera.usable and saved == saved_controls(camera.key):
-        cameras.set_controls(camera.device, json.loads(saved.read_text()))
+      if values and camera.usable and saved == saved_controls(camera.key):
+        cameras.set_controls(camera.device, values)
         break
     # An unplugged camera has gone back to its own settings by itself.
     saved.unlink()
@@ -195,7 +211,7 @@ class Camera:
     """Change the camera's controls, after writing down what they were."""
     for name in values:
       self._kept.setdefault(name, self._own[name]["value"])
-    saved_controls(self.key).write_text(json.dumps({name: self._kept[name] for name in RESTORE if name in self._kept}))
+    write_json(saved_controls(self.key), {name: self._kept[name] for name in RESTORE if name in self._kept})
     cameras.set_controls(self.device, values)
 
   def _settle(self):

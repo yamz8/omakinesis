@@ -163,7 +163,7 @@ assert best([("MJPG", 320, 240, 120.0), ("MJPG", 640, 480, 30.0)])[1] == 640, "n
 assert best([("GREY", 640, 480, 30.0)]) is None and best([("YUYV", 320, 240, 15.0)]) == ("YUYV", 320, 240, 15.0)
 
 # The camera's own settings always come back. Everything below is fake: no camera is opened.
-import json, os, signal, sys, tempfile, time, types
+import contextlib, io, json, os, signal, sys, tempfile, time, types
 import numpy as np
 from omakinesis import track
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp()
@@ -479,7 +479,25 @@ track.saved_controls("a").write_text(json.dumps(OWN))
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 live.clean()
 assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "off", "a killed run still ends with the camera as it was and the bar off"
-live.settings_path().parent.mkdir(); live.settings_path().write_text('{"hold": 1}')
+
+# Half a file, from a version that could leave one, must not stop every later start.
+track.saved_controls("a").write_text(""); (track.runtime_folder() / "held.json").write_text("")
+live.State().show(phase="watching")
+live.clean()
+assert json.loads(live.State().path.read_text())["phase"] == "off" and not track.saved_controls("a").exists()
+assert Carry(P(ask=None)).held is None
+
+# Whatever ends it is said on the screen, also an error nobody thought of.
+said, real = [], (live.subprocess, live.Live.run)
+live.subprocess = P(run=lambda command: said.append(command[-1]))
+for error, words in ((RuntimeError("No camera found."), "No camera found."), (KeyError("id"), "KeyError")):
+  def fall(self): raise error
+  live.Live.run = fall
+  with contextlib.redirect_stderr(io.StringIO()): assert live.run() == 1
+  assert words in said[-1], said
+live.subprocess, live.Live.run = real
+
+live.settings_path().parent.mkdir(exist_ok=True); live.settings_path().write_text('{"hold": 1}')
 assert live.settings()["hold"] == 1 and live.settings()["angle"] == 16
 for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"grab": "yes"}', '{"tilt": false}', '{"camera": 0}'):
   live.settings_path().write_text(bad)
@@ -487,4 +505,40 @@ for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"gr
   except RuntimeError: continue
   raise AssertionError(bad)
 PY
+
+# The command itself, with the camera software, systemd and notifications replaced.
+FAKE=$(mktemp -d)
+trap 'rm -rf "$FAKE"' EXIT
+mkdir -p "$FAKE"/{bin,models,.venv/bin,stubs,config}
+cp "$ROOT/bin/omakinesis" "$FAKE/bin/"
+printf '#!/bin/bash\nexit 3\n' >"$FAKE/stubs/systemctl"
+printf '#!/bin/bash\necho started >>"%s/started"\n' "$FAKE" >"$FAKE/stubs/systemd-run"
+printf '#!/bin/bash\necho "$2" >>"%s/said"\n' "$FAKE" >"$FAKE/stubs/omarchy-notification-send"
+printf '#!/bin/bash\n' >"$FAKE/stubs/omarchy-shell"
+cat >"$FAKE/.venv/bin/python" <<'SH'
+#!/bin/bash
+echo "$$ $(id -u) $(tail -n +3 /proc/net/dev | cut -d: -f1 | xargs) $([[ -S /run/systemd/resolve/io.systemd.Resolve ]] && echo resolver)"
+SH
+chmod +x "$FAKE"/stubs/* "$FAKE/.venv/bin/python"
+omakinesis() {
+  PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
+}
+mkdir "$FAKE/config/omarchy"
+
+if omakinesis on || [[ -e $FAKE/started ]] || ! grep -q "not in place" "$FAKE/said"; then
+  echo "turning it on without the camera software must say so" >&2
+  exit 1
+fi
+echo model | tee "$FAKE/models/face_landmarker.task" >"$FAKE/models/gesture_recognizer.task"
+env PATH="$FAKE/stubs:$PATH" "$FAKE/bin/omakinesis" run >"$FAKE/ran" 2>/dev/null &
+wait $!
+if [[ $(<"$FAKE/ran") != "$! $(id -u) lo " ]]; then
+  echo "the camera software must run without a network, as this user and in place of the command: $(<"$FAKE/ran")" >&2
+  exit 1
+fi
+printf '{"tilt": false, "grab": true}' >"$FAKE/config/omarchy/omakinesis.json"
+if omakinesis grab toggle || ! grep -q "has to stay on" "$FAKE/said"; then
+  echo "a click that can't switch the last movement off must say so" >&2
+  exit 1
+fi
 echo "ok - movements fire only when meant, and the camera is always put back"

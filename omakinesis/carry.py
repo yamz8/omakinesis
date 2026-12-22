@@ -2,7 +2,7 @@
 
 import json
 
-from .track import runtime_folder
+from .track import read_json, runtime_folder, write_json
 
 
 class Carry:
@@ -12,7 +12,7 @@ class Carry:
   def __init__(self, desktop):
     self.ask = desktop.ask
     self.path = runtime_folder() / "held.json"  # so that a window still goes back if this program is killed
-    self.held = json.loads(self.path.read_text()) if self.path.exists() else None
+    self.held = read_json(self.path)
 
   def _get(self, what):
     return json.loads(self.ask(f"j/{what}"))
@@ -37,7 +37,7 @@ class Carry:
     center = [w["at"][i] + w["size"][i] / 2 for i in (0, 1)]
     self.held = dict(address=w["address"], floating=w["floating"], workspace=w["workspace"]["id"], area=area, size=size,
                      start=center, center=center)
-    self.path.write_text(json.dumps(self.held))
+    write_json(self.path, self.held)
     if not w["floating"]:
       self._window("float", 'action = "on"')
       self._window("resize", f"x = {size[0]}, y = {size[1]}")

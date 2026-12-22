@@ -7,10 +7,11 @@ import socket
 import statistics
 import subprocess
 import time
+import traceback
 
 from .carry import Carry
 from .decide import Grab, Sample, Tilt
-from .track import SLOW, Camera, restore_controls, runtime_folder
+from .track import SLOW, Camera, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
 LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
@@ -51,10 +52,7 @@ class State:
     after = self.now | changes
     if after != self.now:
       self.now = after
-      # Replaced in one step, so the shell never reads half a file.
-      new = self.path.with_suffix(".new")
-      new.write_text(json.dumps(after))
-      new.replace(self.path)
+      write_json(self.path, after)
 
 
 class Hyprland:
@@ -235,9 +233,15 @@ def run() -> int:
     Live(options, Hyprland(), state).run()
   except KeyboardInterrupt:
     return 0
-  except (RuntimeError, OSError) as error:
-    print(error, flush=True)
-    subprocess.run(["omarchy-notification-send", "Camera control stopped", str(error)])
+  except Exception as error:
+    # It runs without a terminal, so whatever ends it has to be said on the screen.
+    why = str(error)
+    if isinstance(error, (RuntimeError, OSError)):
+      print(why, flush=True)
+    else:
+      traceback.print_exc()
+      why = f"Something went wrong ({type(error).__name__}). For details: journalctl --user -u omakinesis"
+    subprocess.run(["omarchy-notification-send", "Camera control stopped", why])
     return 1
   finally:
     state.show(phase="off", side="", progress=0, hand="", palm=0)
@@ -245,11 +249,11 @@ def run() -> int:
 
 def clean() -> int:
   """After the background program ended in any way, even killed: the camera as it was, and the bar says off."""
-  restore_controls()
-  try:
-    Carry(Hyprland()).drop()
-  except (OSError, KeyError, ValueError) as error:
-    print(error, flush=True)
+  for step in (restore_controls, lambda: Carry(Hyprland()).drop()):
+    try:
+      step()
+    except Exception as error:
+      print(repr(error), flush=True)
   State().show(phase="off", side="", progress=0, hand="", palm=0)
   return 0
 
