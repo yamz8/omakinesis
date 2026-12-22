@@ -77,6 +77,6 @@ rm ~/.local/bin/omakinesis ~/.config/omarchy/plugins/yamz8.omakinesis ~/.config/
 
 ## Cameras
 
-Nothing is tuned for one camera. When it starts, it takes the camera's fastest mode near 640x480, measures how many pictures really arrive, and keeps the camera's automatic exposure as long as that keeps up. In a dim room it sets the exposure by hand instead: as long as fits in one picture and in the flicker of the lamps, with as much gain as this camera needs, read from the camera's own ranges. Whatever it changes is put back when it stops, also after a crash. Hand movement is counted in hand sizes, so it feels the same near a wide lens and far from a narrow one.
+Nothing is tuned for one camera. When it starts, it takes the camera's fastest mode near 640x480, measures how many pictures really arrive, and keeps the camera's automatic exposure as long as that keeps up. In a dim room it sets the exposure by hand instead: as long as fits in one picture and in the flicker of the lamps, with as much gain as this camera needs, read from the camera's own ranges. Whatever it changes is put back when it stops, also after a crash. Hand movement is counted in hand sizes, so it feels the same near a wide lens and far from a narrow one. Very near the camera a smaller movement is enough, because the hand would leave the picture.
 
 Tried on a Logitech C505 at 30 pictures a second in a lit room. A Dell built-in camera worked with the earlier fixed settings and has not been tried again since. Faster cameras are chosen by the same rule but have not been tried either.

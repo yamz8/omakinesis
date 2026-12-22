@@ -381,7 +381,10 @@ assert gesture((.6, OPEN, .3), (.4, FIST, .3), (1.2, FIST, .9))[0] == ["grab", "
 _, d = gesture((.6, OPEN, .5), (.4, FIST, .5), (.3, HALF | dict(reach=1.3), .56))
 assert abs(d.move[0]) < .1, "an opening hand does not nudge the window"
 near = lambda x, size: gesture((.6, OPEN | dict(hand_size=size), x), (.3, FIST | dict(hand_size=size * .8), x), (.3, FIST | dict(hand_size=size * .8), (x, x + size * 2)), (.3, FIST | dict(hand_size=size * .6), x + size * 2))[1].move[0]
-assert abs(near(.5, .06) - 2) < .1 and abs(near(.3, .2) - 2) < .1, "the same arm movement counts the same near the camera and far from it"
+assert abs(near(.5, .06) - 2) < .1 and abs(near(.3, .11) - 2) < .1, "the same arm movement counts the same near the camera and far from it"
+from omakinesis.carry import Carry
+_, d = gesture((.6, OPEN | dict(hand_size=.25), .6), (.4, FIST | dict(hand_size=.25), .6), (.6, FIST | dict(hand_size=.25), (.6, .87)), (.3, FIST | dict(hand_size=.25), .87))
+assert d.move[0] / Carry.SPAN > .5, "very near, a window gets half a screen further before the hand is out of the picture"
 rng = random.Random(4); d = Grab(); gesture((.6, OPEN, .5), (.2, FIST, .5), d=d); shaky = []
 for i in range(90):
   d.feed(Sample(t=.8 + i / 30, hand_x=.5 + rng.gauss(0, .003), hand_y=.4, **FIST)); shaky.append(d.move[0])
@@ -394,7 +397,7 @@ assert lets_go((.25, FIST, (.5, .8)), (.4, None, 0)) == ["throw-right"], "a thro
 assert lets_go((.25, FIST, (.5, .8)), (.4, FIST, .8), (.4, OPEN, .8)) == ["drop"], "fast, but at rest before letting go"
 assert lets_go((.8, FIST, (.5, .8)), (.4, OPEN, .8)) == ["drop"], "carrying at an ordinary speed"
 assert lets_go((.25, FIST, (.5, .8)), (.15, None, 0), (.6, FIST, .8)) == [], "a fast hand lost for a moment is still holding"
-CLOSE = dict(hand_size=.2)  # the user's own first throws: near the camera, and out of the picture before the hand opens
+CLOSE = dict(hand_size=.2)  # as in the first real throws: near the camera, and out of the picture before the hand opens
 def flick(a, b, *rows): return gesture((.6, OPEN | CLOSE, a), (.4, FIST | CLOSE, a), (.25, FIST | CLOSE, (a, b)), *rows)[0][1:]
 assert flick(.71, .86, (.5, None, 0)) == ["throw-right"] and flick(.29, .14, (.5, None, 0)) == ["throw-left"], "a hand that leaves the picture sideways throws"
 assert flick(.4, .55, (.5, None, 0), (.3, FIST | CLOSE, .6)) == [] and flick(.4, .55, (1.2, None, 0)) == ["drop"], "a hand lost in the middle of it does not"

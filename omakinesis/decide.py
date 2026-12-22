@@ -253,6 +253,7 @@ class Grab:
   """
 
   USUAL = 0.1  # a hand's size at a laptop, for measurements that came without one
+  NEAR = 0.115  # a larger hand still crosses the screen in two fifths of the picture: more, and it would leave it
   GONE = 0.2   # seconds without a flying hand before it counts as thrown
   LEAVE = 1.5  # hand sizes a second that are enough for a hand on its way out of the picture
 
@@ -268,7 +269,7 @@ class Grab:
     self._trail = []
     self.armed = self.holding = False
     self.progress = 0.0
-    self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in hand sizes
+    self.move = (0.0, 0.0)  # since the grab, to the person's right and down, in hand sizes of at most NEAR
     self._size = None
     self._at = self._seen = self._still_from = self._palm = self._turning = self._start = None
     self._jumped = False
@@ -318,7 +319,7 @@ class Grab:
         return self._end(s.t, self._flying(self._turning))
       # An opening hand shifts a little, and that must not nudge the window.
       if s.reach < (self.closed + self.opened) / 2:
-        self.move = tuple((f.feed(s.t, x) - a) / self._size for f, x, a in zip(self._filters, here, self._start))
+        self.move = tuple((f.feed(s.t, x) - a) / min(self._size, self.NEAR) for f, x, a in zip(self._filters, here, self._start))
       return None
     if self.armed:
       if s.palm:
