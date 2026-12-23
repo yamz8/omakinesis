@@ -15,7 +15,8 @@ from .decide import Sample
 # Seconds that OpenCV waits for a picture, 10 by itself. It has to be known before OpenCV is loaded.
 os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "3")
 
-MODELS = Path(__file__).resolve().parents[1] / "models"
+# Outside this folder, because Omarchy wants no links in a plugin and Python's own environments are full of them.
+MODELS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omakinesis/models"
 RIGHT_EYE, LEFT_EYE = 33, 263  # outer corners, the person's own right and left
 
 
@@ -155,6 +156,29 @@ def read_json(path):
     return None
 
 
+class Movement:
+  """Whether anything moved since the picture that was measured last. Looking costs a tenth of measuring."""
+  LONGEST = 1.0  # seconds between two measured pictures when nothing moves
+  AWAKE = 1.5    # seconds that every picture counts after something did
+  PARTS = 10     # of the 32x24 parts of the picture, that have to change; a small hand covers twenty
+  LEAST = 0.3    # of the brightness, that each of them changes
+
+  def __init__(self):
+    self.last, self.at, self.until = None, 0.0, 0.0
+
+  def since(self, frame, now) -> bool:
+    import cv2
+    import numpy as np
+    # The average of many points hardly shows the noise of the camera.
+    small = cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32).mean(axis=2)
+    if self.last is None or np.partition(np.abs(small - self.last), -self.PARTS, axis=None)[-self.PARTS] > max(1.5, self.LEAST * float(small.mean())):
+      self.until = now + self.AWAKE
+    if now < self.until or now - self.at >= self.LONGEST:
+      self.last, self.at = small, now
+      return True
+    return False
+
+
 def saved_controls(key) -> Path:
   """Where a camera's own settings wait while ours are in use, so that a crash can't lose them."""
   return runtime_folder() / f"{key}.controls.json"
@@ -185,6 +209,8 @@ class Camera:
     self.pictures = 0
     self.face = self.hand = True  # what to look for in the next picture; each costs about 30 ms
     self.hands = 1
+    self.resting = False  # nothing is going on: only pictures in which something moved are measured
+    self.movement = Movement()
     self._kept = {}
     try:
       quiet = os.open(os.devnull, os.O_WRONLY)
@@ -326,6 +352,8 @@ class Camera:
         continue
       ok, frame = self.cap.retrieve()
       if not ok:
+        continue
+      if self.resting and not self.movement.since(frame, now):
         continue
       s = self.measure.sample(frame, now, self.dim, self.face, self.hand, self.hands)
       # The light changes over a day. A dark picture is brightened and a bright one is not, whoever sets the

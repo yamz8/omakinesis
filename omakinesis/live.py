@@ -10,6 +10,7 @@ import subprocess
 import time
 import traceback
 
+from . import cameras
 from .carry import Carry
 from .decide import Grab, Point, Sample, Stretch, Tilt
 from .track import SLOW, Camera, read_json, restore_controls, runtime_folder, write_json
@@ -71,6 +72,9 @@ class Hyprland:
   def locked(self) -> bool:
     return bool(json.loads(self.ask("j/locked"))["locked"])
 
+  def tell(self, title, text):
+    subprocess.run(["omarchy-notification-send", title, text])
+
   def switch(self, step):
     self.ask(f'dispatch hl.dsp.focus({{ workspace = "r{step}" }})')
 
@@ -80,11 +84,15 @@ class Live:
   ALONE = 5.0     # seconds without a face before looking less often
   CALM = 1.5      # seconds of a still head that set the center
   RETRY = 300.0   # seconds between attempts to speed up a camera that became slow
+  STEADY = 30.0   # seconds a camera has to work before losing it counts as new
+  TRIES = 5       # times that a camera which is there may fail, one after the other
   SECOND = 0.2    # seconds between looks for a second hand while a palm is up
 
-  def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep, carry=Carry):
+  def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep, carry=Carry, plugged=cameras.plugged):
     self.options, self.desktop, self.state = options, desktop, state
     self.camera, self.clock, self.sleep = camera, clock, sleep
+    self.plugged, self.lens_key, self.worked, self.gone, self.tries = plugged, "", False, False, 0
+    self.faced = -1.0
     self.tilt = None
     self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
     self.stretch, self.pointing, self.pointed = Stretch(), Point(), -1.0
@@ -108,7 +116,8 @@ class Live:
     elif self.tilt and self.tilt.value is not None and abs(self.tilt.value) >= self.tilt.release:
       return False
     else:
-      wanted = 10
+      # Without the head only the hand is looked for, and then in every one of them.
+      wanted = 10 if self.options["tilt"] else 6
     # Counted in time, so that a camera with twice the pictures does not cost twice the work.
     if now - self.measured < 1 / wanted - 0.5 / self.rate:
       return True
@@ -271,20 +280,32 @@ class Live:
   def aim(self, camera, s):
     """What to look for in the next picture."""
     if self.grab:
-      # Both in every picture would make a carried window follow only 15 times a second.
-      camera.face = not (self.grab.engaged or self.stretch.armed or self.stretch.holding)
-      camera.hand = self.grab.interested or self.stretch.interested or not camera.hand
+      if camera.face:
+        self.faced = s.t
+      # Both in every picture would make a carried window follow only 15 times a second. Without the tilt, a face only
+      # says that somebody is there.
+      camera.face = not (self.grab.engaged or self.stretch.armed or self.stretch.holding) and (self.options["tilt"] or s.t - self.faced > 0.9)
+      camera.hand = self.grab.interested or self.stretch.interested or not self.options["tilt"] or not camera.hand
       camera.hands = self.hands(s)
+    # Not while the center is being found: that takes a still head in many pictures.
+    still = not self.options["tilt"] or (self.tilt.value is None or abs(self.tilt.value) < self.tilt.release if self.tilt else s.roll is None and s.t - self.seen > self.CALM)
+    camera.resting = still and not (self.grab and (self.grab.interested or self.stretch.interested))
 
   def look(self):
     with self.camera(self.options["camera"], hand=bool(self.grab)) as camera:
       checked = opened = self.clock()
       self.rate = getattr(camera, "rate", 30.0)
       slowest = SLOW * getattr(camera, "promised", 30.0)
-      self.state.show(camera=getattr(camera, "name", ""))
+      name, key = getattr(camera, "name", ""), getattr(camera, "key", "")
+      if self.gone or self.lens_key not in ("", key):
+        self.desktop.tell("Camera control", f"Now watching with {name}.")
+      self.lens_key, self.gone = key, False
+      self.state.show(camera=name)
+      there, checks = self.plugged(), 0
       pictures = camera.pictures
       slow = 0
       for s in camera.samples(self.skip):
+        self.worked = True
         self.feed(s)
         self.aim(camera, s)
         now = self.clock()
@@ -293,8 +314,42 @@ class Live:
         # The room got dark and the webcam slowed down: opening it again picks the fast settings.
         slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not getattr(camera, "by_hand", camera.dim) else 0
         checked, pictures = now, camera.pictures
+        if now - opened > self.STEADY:
+          self.tries = 0
+        # A camera that was just plugged in needs a moment until it can be asked anything.
+        if (now_there := self.plugged()) != there:
+          there, checks = now_there, 4
+        elif checks and not (self.carry and (self.carry.held or self.carry.sides)):
+          checks -= 1
+          if self.better(key):
+            return
         if self.desktop.locked() or (slow >= 5 and now - opened > self.RETRY):
           return
+
+  def better(self, key) -> bool:
+    """Whether another camera than this one should be used, now that something was plugged in."""
+    try:
+      return cameras.choose(cameras.connected(), self.options["camera"]).key != key
+    except RuntimeError:
+      return False
+
+  def lost(self, error):
+    """The camera is gone, or the computer slept. Another one takes over, or this waits for one."""
+    waiting = isinstance(error, cameras.NoCamera)
+    if not waiting:
+      self.tries += 1
+      if self.tries > self.TRIES:
+        raise error
+    elif not self.gone:
+      self.gone = True
+      self.desktop.tell("Camera control", "The camera is gone. It goes on when it is plugged in again.")
+    self.state.show(phase="lost", side="", progress=0)
+    there = self.plugged()
+    # It looks again now and then in any case: a camera can be listed a moment before it can be used.
+    for _ in range(10 if waiting else 1):
+      self.sleep(self.CHECK)
+      if self.plugged() != there:
+        break
 
   def run(self):
     began = self.clock()
@@ -306,7 +361,13 @@ class Live:
           self.state.show(phase="paused", side="", progress=0)
           self.sleep(self.CHECK)
         else:
-          self.watch()
+          try:
+            self.watch()
+          except RuntimeError as error:
+            # When it can't even start, the person should hear why.
+            if not self.worked:
+              raise
+            self.lost(error)
     finally:
       minutes = (self.clock() - began) / 60
       print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown, {self.stretched} stretched", flush=True)

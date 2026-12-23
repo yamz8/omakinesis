@@ -315,11 +315,35 @@ with track.Camera() as c:
   measured = sum(1 for _, s in zip(range(8), c.samples()))
   assert c.pictures - before >= 4 * measured, (c.pictures - before, measured)
 room["delay"] = .06
+# At rest only pictures in which something moved are measured, and one a second.
+sys.modules["cv2"].INTER_AREA = 0
+sys.modules["cv2"].resize = lambda frame, size, interpolation: frame.reshape(size[1], frame.shape[0] // size[1], size[0], -1, 3).mean(axis=(1, 3))
+grain = np.random.default_rng(3)
+def scene(hand=False, light=100, noise=8):
+  frame = np.full((480, 640, 3), light, np.float32)
+  if hand: frame[200:320, 400:480] = light * 1.9
+  return np.clip(frame + grain.normal(0, noise, frame.shape), 0, 255)
+for light in (100, 15):
+  m = track.Movement()
+  assert sum(m.since(scene(light=light), i / 10) for i in range(20)) > 10, "awake at first"
+  assert sum(m.since(scene(light=light), 2 + i / 10) for i in range(50)) <= 6, "the noise of the camera is not a movement"
+  assert not m.since(scene(light=light * 1.15), 7.01), "nor is a cloud before the sun"
+  assert m.since(scene(True, light), 7.05) and all(m.since(scene(True, light), 7.1 + i / 10) for i in range(12)), "a hand is seen at once, and stays seen when it is held still"
+with track.Camera() as c:
+  c.resting = True
+  first = next(c.samples()).t
+  gaps = [s.t for _, s in zip(range(400), c.samples()) if s.t > first + 3][:4]
+  assert gaps[1] - gaps[0] > .9, gaps
+  c.resting = False
+  gaps = [s.t for _, s in zip(range(4), c.samples())]
+  assert gaps[1] - gaps[0] < .1, gaps
+
 # Live: a tilt switches workspaces. The person, desktop and clock are fake.
 from omakinesis import live
 now = [0.0]
 class Desktop:
-  def __init__(self, locked=lambda: False): self.locked, self.steps = locked, []
+  def __init__(self, locked=lambda: False): self.locked, self.steps, self.told = locked, [], []
+  def tell(self, _, text): self.told.append(text)
   def switch(self, step): self.steps.append(step)
 class Sitter:
   """segments: (seconds, roll); None is an empty chair."""
@@ -370,6 +394,46 @@ sit([(8, None)], Desktop())
 assert seen_phase == "away", "an empty chair is shown as such"
 assert len(sit([(3, 3), (30, 3)])[1].measured) < 340, "a still head is measured 10 times a second"
 assert json.loads(live.State().path.read_text())["phase"] == "watching"
+
+# A camera that is unplugged hands over to another one, or is waited for.
+desk, own = F("/dev/video4", "Desk Cam", "b", True, color), F("/dev/video0", "Laptop Cam", "a", False, color)
+def moving(plan, until=60, broken=(), **options):
+  """plan: what is connected from which second on. Returns which cameras were used, what was said and how it ended."""
+  now[0], used, desktop, state = 0.0, [], Desktop(), live.State()
+  there = lambda: [c for at, c in plan if at <= now[0]][-1]
+  class Lens(Sitter):
+    def __init__(self, wanted, **_):
+      super().__init__([])
+      chosen = cameras.choose(there(), wanted)
+      if chosen.name in broken and now[0] > 5: raise RuntimeError("Could not open it.")
+      self.key, self.name = chosen.key, chosen.name
+      used.append(self.name)
+    def samples(self, skip):
+      while now[0] < until:
+        if self.key not in [c.key for c in there()]: raise RuntimeError("The camera stopped sending pictures.")
+        now[0] += 1 / 30
+        self.pictures += 1
+        if not skip(): yield Sample(t=now[0], roll=3, yaw=0, light=50)
+      raise KeyboardInterrupt
+  def sleep(seconds):
+    now[0] += seconds
+    if now[0] > until: raise KeyboardInterrupt
+  before, cameras.connected = cameras.connected, there
+  end = ""
+  try: live.Live(live.DEFAULTS | options, desktop, state, camera=Lens, clock=lambda: now[0], sleep=sleep, plugged=lambda: [c.device for c in there()]).run()
+  except KeyboardInterrupt: end = state.now["phase"]
+  except RuntimeError as error: end = str(error)
+  finally: cameras.connected = before
+  return used, desktop.told, end
+both = [own, desk]
+assert moving([(0, both), (10, [own]), (30, both)]) == (["Desk Cam", "Laptop Cam", "Desk Cam"], ["Now watching with Laptop Cam.", "Now watching with Desk Cam."], "watching"), "the built-in one takes over until the other is back"
+used, told, end = moving([(0, [desk]), (10, []), (40, [desk])])
+assert used == ["Desk Cam"] * 2 and len(told) == 2 and "gone" in told[0] and end == "watching", (used, told, end)
+assert moving([(0, [desk]), (10, [])])[2] == "lost" and "gone" in moving([(0, [desk]), (10, [])])[1][0]
+assert moving([(0, both), (10, [own]), (30, both)], camera="desk")[0] == ["Desk Cam"] * 2, "a camera chosen by name is waited for, and no other one is used"
+assert moving([(0, both), (20, both + [F("/dev/video9", "Phone", "z", None, color)])])[0] == ["Desk Cam"], "one that would not be chosen changes nothing"
+assert moving([(0, [])]) == ([], [], "No camera found."), "without any camera it does not start"
+assert moving([(0, both), (10, [own])], broken=["Laptop Cam"])[2] == "Could not open it.", "one that is there and never opens is not tried forever"
 
 # Grab: an open palm, a closed hand, a move, an open hand.
 from omakinesis.decide import Grab
@@ -695,6 +759,8 @@ assert reach([(4, 3, None, 0), (1.2, 23, None, 0), (1, 3, None, 0)])[1] == ["+1"
 assert reach([(4, 3, None, 0), (1.2, 23, None, 0), (1, 3, None, 0)], tilt=False)[1] == [], "and can be switched off"
 l, _ = reach(grabbing(), tilt=False)
 assert l.carry.did == ["lift", "drop"]
+Hand.looked.clear(); reach([(20, 3, None, 0)], tilt=False)
+assert sum(face for face, _ in Hand.looked) <= 22 and all(hand for _, hand in Hand.looked) and len(Hand.looked) <= 130, "without the tilt a face only has to be seen now and then"
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (20, 3, FIST, .5)], Desktop(lambda: now[0] > 107))
 assert l.carry.did == ["lift", "drop"], "locking the screen lets go"
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (1, 3, FIST, .5)])
@@ -796,28 +862,38 @@ PY
 # The command itself, with the camera software, systemd and notifications replaced.
 FAKE=$(mktemp -d)
 trap 'rm -rf "$FAKE"' EXIT
-mkdir -p "$FAKE"/{bin,models,.venv/bin,stubs,config}
+mkdir -p "$FAKE"/{bin,data/omakinesis/{models,venv/bin},stubs,config,home}
+SOFTWARE="$FAKE/data/omakinesis"
 cp "$ROOT/bin/omakinesis" "$FAKE/bin/"
+cp "$ROOT/requirements.txt" "$FAKE/"
 printf '#!/bin/bash\nexit 3\n' >"$FAKE/stubs/systemctl"
 printf '#!/bin/bash\necho started >>"%s/started"\n' "$FAKE" >"$FAKE/stubs/systemd-run"
 printf '#!/bin/bash\necho "$2" >>"%s/said"\n' "$FAKE" >"$FAKE/stubs/omarchy-notification-send"
 printf '#!/bin/bash\n' >"$FAKE/stubs/omarchy-shell"
-cat >"$FAKE/.venv/bin/python" <<'SH'
+printf '#!/bin/bash\necho "$1" >>"%s/opened"\n' "$FAKE" >"$FAKE/stubs/omarchy-launch-floating-terminal-with-presentation"
+cat >"$SOFTWARE/venv/bin/python" <<'SH'
 #!/bin/bash
 echo "$$ $(id -u) $(tail -n +3 /proc/net/dev | cut -d: -f1 | xargs) $([[ -S /run/systemd/resolve/io.systemd.Resolve ]] && echo resolver)"
 SH
-chmod +x "$FAKE"/stubs/* "$FAKE/.venv/bin/python"
+chmod +x "$FAKE"/stubs/* "$SOFTWARE/venv/bin/python"
 omakinesis() {
-  PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
+  HOME="$FAKE/home" PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
 }
 mkdir "$FAKE/config/omarchy"
 
-if omakinesis on || [[ -e $FAKE/started ]] || ! grep -q "not in place" "$FAKE/said"; then
-  echo "turning it on without the camera software must say so" >&2
+if omakinesis toggle || [[ -e $FAKE/started ]] || [[ $(<"$FAKE/opened") != "'$FAKE/bin/omakinesis' setup" ]]; then
+  echo "the first click must open the setup" >&2
   exit 1
 fi
-echo model | tee "$FAKE/models/face_landmarker.task" >"$FAKE/models/gesture_recognizer.task"
-env PATH="$FAKE/stubs:$PATH" "$FAKE/bin/omakinesis" run >"$FAKE/ran" 2>/dev/null &
+echo model | tee "$SOFTWARE/models/face_landmarker.task" >"$SOFTWARE/models/gesture_recognizer.task"
+echo "for an older Python" >"$SOFTWARE/made-for"
+if omakinesis on || [[ -e $FAKE/started ]]; then
+  echo "camera software made for another version must not be started" >&2
+  exit 1
+fi
+version=$(/usr/bin/python3 -V)
+{ echo "${version%.*}"; cat "$ROOT/requirements.txt"; } | sha256sum | cut -d' ' -f1 >"$SOFTWARE/made-for"
+env PATH="$FAKE/stubs:$PATH" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" run >"$FAKE/ran" 2>/dev/null &
 wait $!
 if [[ $(<"$FAKE/ran") != "$! $(id -u) lo " ]]; then
   echo "the camera software must run without a network, as this user and in place of the command: $(<"$FAKE/ran")" >&2
@@ -835,6 +911,17 @@ omakinesis learn --save >/dev/null
 omakinesis learn >/dev/null
 if omakinesis learn --other || [[ $(sed "s|.*/||" "$FAKE/started" | xargs) != "run --learn --save run --learn --stay" ]]; then
   echo "the practice must leave camera control as it was: $(<"$FAKE/started")" >&2
+  exit 1
+fi
+mkdir -p "$FAKE/home/.local/bin"
+echo mine >"$FAKE/home/.local/bin/omakinesis"
+if omakinesis uninstall || [[ ! -e $SOFTWARE ]]; then
+  echo "nothing is removed without a yes" >&2
+  exit 1
+fi
+omakinesis uninstall --yes >/dev/null
+if [[ -e $SOFTWARE || -e $FAKE/config/omarchy/omakinesis.json || $(<"$FAKE/home/.local/bin/omakinesis") != "mine" ]]; then
+  echo "uninstall must remove what setup made, and only that" >&2
   exit 1
 fi
 echo "ok - movements fire only when meant, and the camera is always put back"

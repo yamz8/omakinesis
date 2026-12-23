@@ -6,7 +6,12 @@ from pathlib import Path
 import re
 import subprocess
 
+NODES = Path("/sys/class/video4linux")
 COLOR = {"MJPG", "YUYV"}  # a laptop's infrared camera for face unlock only offers grey
+
+
+class NoCamera(RuntimeError):
+  """The camera that is asked for is not connected."""
 
 
 @dataclass
@@ -34,7 +39,12 @@ def formats(device) -> frozenset:
   return frozenset(re.findall(r"'(\w+)'", ask(device, "--list-formats")))
 
 
-def connected(root=Path("/sys/class/video4linux"), formats=formats) -> list[Found]:
+def plugged(root=NODES) -> list[str]:
+  """What is connected right now, without asking any camera. It changes when one is plugged in or taken away."""
+  return sorted(p.name for p in root.glob("video*"))
+
+
+def connected(root=NODES, formats=formats) -> list[Found]:
   found = []
   for node in sorted(root.glob("video*"), key=lambda p: int(p.name[5:])):
     def read(path):
@@ -60,7 +70,7 @@ def choose(found, wanted="auto") -> Found:
   """wanted: auto, a /dev path, or part of a camera's name."""
   usable = [c for c in found if c.usable]
   if not usable:
-    raise RuntimeError("No camera found.")
+    raise NoCamera("No camera found.")
   if wanted == "auto":
     # A camera someone plugged in is there to be used, and sits where they look.
     return min(usable, key=lambda c: {True: 0, None: 1, False: 2}[c.external])
@@ -70,7 +80,7 @@ def choose(found, wanted="auto") -> Found:
     match = [c for c in usable if wanted.lower() in c.name.lower()]
   if not match:
     names = ", ".join(dict.fromkeys(c.name for c in usable))
-    raise RuntimeError(f"The camera \"{wanted}\" is not connected. Connected: {names}.")
+    raise NoCamera(f"The camera \"{wanted}\" is not connected. Connected: {names}.")
   return match[0]
 
 

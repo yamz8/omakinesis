@@ -4,5 +4,6 @@
   "watching": "The camera is watching. Click to turn it off, right-click to switch grabbing windows on or off",
   "away": "Camera control: no face in view. Click to turn it off",
   "dark": "Camera control: the picture is black. Open the lid or turn on a light",
-  "paused": "Camera control: paused while the screen is locked"
+  "paused": "Camera control: paused while the screen is locked",
+  "lost": "Camera control: no camera. Plug it in again, or click to turn this off"
 }

@@ -144,6 +144,14 @@ class Practice(Live):
     super().aim(camera, s)
     self.lens = camera
     camera.face, camera.hand = self.grab is None, self.grab is not None
+    camera.resting = False
+
+  def lost(self, error):
+    if self.asked == "stop":
+      raise Finished
+    self.note, self.note_until = ("No camera. Plug it in again", "bad"), self.clock() + 2 * self.CHECK
+    self.show()
+    super().lost(error)
 
   def skip(self):
     return False
