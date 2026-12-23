@@ -226,6 +226,8 @@ Item {
     color: Commons.Color.background
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "omakinesis-learn"
+    // Nobody touches the keyboard for minutes here, and the screensaver would come up in the middle of it.
+    IdleInhibitor { window: strip; enabled: strip.visible }
 
     Rectangle { width: parent.width; height: 1; color: Util.alpha(root.ink, 0.2) }
 

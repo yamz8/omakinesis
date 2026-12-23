@@ -14,6 +14,7 @@ SOFTWARE="${XDG_DATA_HOME:-$HOME/.local/share}/omakinesis"
 PYTHON="$SOFTWARE/venv/bin/python"
 PLUGIN="$HOME/.config/omarchy/plugins/yamz8.omakinesis"
 COMMAND="$HOME/.local/bin/omakinesis"
+RECORDS="${XDG_STATE_HOME:-$HOME/.local/state}/omakinesis"
 MODELS=(
   "face_landmarker.task 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff face_landmarker/face_landmarker/float16/1"
   "gesture_recognizer.task 97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482 gesture_recognizer/gesture_recognizer/float16/1"
@@ -188,7 +189,7 @@ uninstall() {
   echo "This removes the camera software, the command, the mark in the bar and the settings."
   if [[ -d $PLUGIN && ! -L $PLUGIN && $PLUGIN -ef $ROOT ]]; then
     own=true
-    echo "Also $PLUGIN, with any measurements of yours in its runs folder."
+    echo "Also $PLUGIN, with any change of yours in it."
   fi
   confirmed "${1:-}" "Remove Omakinesis?" || exit 1
   if active; then
@@ -201,7 +202,12 @@ uninstall() {
   if [[ -L $COMMAND && $(readlink -m "$COMMAND") == "$ROOT/bin/omakinesis" ]]; then
     rm "$COMMAND"
   fi
-  rm -rf "$SOFTWARE" "$CONFIG"
+  # Only what setup made: someone may have cloned this into the same folder.
+  rm -rf "$SOFTWARE/venv" "$SOFTWARE/models" "$SOFTWARE/made-for" "$CONFIG"
+  rmdir "$SOFTWARE" 2>/dev/null || true
+  if [[ -d $RECORDS ]]; then
+    echo "Your measurements stay: $RECORDS"
+  fi
   if [[ $own == "false" ]]; then
     echo "This folder stays: $ROOT"
   fi
@@ -237,10 +243,13 @@ refresh_shell() {
 start() {
   need_software
   write_settings
+  # The shell can only watch for files in a folder that is there.
+  mkdir -p -m 700 "$XDG_RUNTIME_DIR/omakinesis"
+  refresh_shell
   # A unit of its own: one at a time, it outlives this terminal, and cleaning up happens even if it is killed.
   systemd-run --user --quiet --collect --unit="$UNIT" --description="Camera control" \
     --property=TimeoutStopSec=5 \
-    --property=ExecStopPost="$ROOT/bin/omakinesis clean" \
+    --property=ExecStopPost="\"$ROOT/bin/omakinesis\" clean" \
     "$ROOT/bin/omakinesis" "$@"
   sleep 1
   refresh_shell
@@ -279,6 +288,9 @@ practice() {
       exit 1
       ;;
   esac
+  if ! omarchy-shell shell ping >/dev/null 2>&1; then
+    fail "The practice is shown by the Omarchy shell, which is not running."
+  fi
   if active; then
     options+=(--stay)
     systemctl --user stop "$UNIT"
@@ -349,6 +361,10 @@ case ${1:-} in
     fi
     export PYTHONPATH="$ROOT"
     offline "$PYTHON" -m omakinesis "$@"
+    ;;
+  python)
+    # For the scripts in test/evidence, which load the same software.
+    PYTHONPATH="$ROOT" offline "$PYTHON" "${@:2}"
     ;;
   clean)
     # Only puts things back and loads no camera software, so it also works when that is what broke.

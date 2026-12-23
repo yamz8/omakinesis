@@ -17,6 +17,9 @@ os.environ.setdefault("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "3")
 
 # Outside this folder, because Omarchy wants no links in a plugin and Python's own environments are full of them.
 MODELS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "omakinesis/models"
+# What someone asked to be written down, as numbers. Not in this folder either: Omarchy loads a plugin again whenever a
+# file in it changes.
+RUNS = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "omakinesis"
 RIGHT_EYE, LEFT_EYE = 33, 263  # outer corners, the person's own right and left
 
 
@@ -50,10 +53,22 @@ MAINS = (100, 83.33)  # half a wave of 50 and 60 Hz lamps, in the camera's unit 
 RESTORE = ("exposure_time_absolute", "gain", "auto_exposure", "exposure_dynamic_framerate")  # automatic locks the first two
 
 
+def on_a_network(proc=Path("/proc/net")) -> bool:
+  """Whether anything could be sent from here."""
+  def lines(name):
+    try:
+      return (proc / name).read_text().splitlines()
+    except OSError:
+      return []
+  return len(lines("route")) > 1 or any(line.split()[-1] != "lo" for line in lines("ipv6_route"))
+
+
 class Measure:
   """Finds the face and hand in one picture. The camera and the recorded test data both go through here."""
 
   def __init__(self, face=True, hand=True):
+    if on_a_network():
+      raise RuntimeError("The camera software only runs without a network. Start it with the omakinesis command.")
     import cv2
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision

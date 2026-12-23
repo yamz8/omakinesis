@@ -96,6 +96,8 @@ Item {
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omakinesis"
     mask: Region {}
+    // A movement is somebody at the computer, like a key.
+    IdleInhibitor { window: panel; enabled: root.showing }
 
     Item {
       id: frame

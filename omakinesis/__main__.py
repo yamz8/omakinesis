@@ -11,8 +11,7 @@ import sys
 import time
 
 from .decide import PalmSwipe, Sample, Tilt, Turn
-
-RUNS = Path(__file__).resolve().parents[1] / "runs"
+from .track import RUNS
 BLACK = "The picture is black. Open the lid or turn on a light."
 KINDS = {"tilt": "Head tilt", "turn": "Head turn", "swipe": "Palm swipe"}
 HOW = {
@@ -173,7 +172,7 @@ def main():
   run = sub.add_parser("run", help="What `on` and `learn` start in the background")
   run.add_argument("--learn", action="store_true", help="The guided practice, on practice windows")
   run.add_argument("--stay", action="store_true", help="Leave camera control on after the practice")
-  run.add_argument("--save", action="store_true", help="Write the measurements of the practice down in runs/, as numbers")
+  run.add_argument("--save", action="store_true", help="Write the measurements of the practice down in ~/.local/state/omakinesis, as numbers")
   sub.add_parser("clean", help="What runs after it ends")
   sub.add_parser("check", help="Show what the camera gives the tracking")
   args = parser.parse_args()
@@ -206,7 +205,7 @@ def main():
       print(f"\n  {error}", file=sys.stderr)
       return 1
   from .window import Closed, Window
-  RUNS.mkdir(exist_ok=True)
+  RUNS.mkdir(parents=True, exist_ok=True)
   RUNS.chmod(0o700)
   # Only the test is recorded. Where someone looks all day is nobody's business, so free practice leaves nothing.
   path = RUNS / f"test-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"

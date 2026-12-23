@@ -157,6 +157,14 @@ for none, wanted in (([], "auto"), (laptop[1:], "auto"), (laptop, "desk"), (lapt
   try: cameras.choose(none, wanted)
   except RuntimeError: continue
   raise AssertionError(wanted)
+import pathlib, tempfile
+usb_root = pathlib.Path(tempfile.mkdtemp())
+for number, port in enumerate(("1-3", "1-4")):  # two of one model, with the same serial number
+  (usb_root / port / "x").mkdir(parents=True); (usb_root / "nodes" / f"video{number}").mkdir(parents=True)
+  for name, text in dict(idVendor="046d", idProduct="08e2", serial="1", removable="removable").items(): (usb_root / port / name).write_text(text)
+  (usb_root / "nodes" / f"video{number}" / "name").write_text("Desk Cam"); (usb_root / "nodes" / f"video{number}" / "device").symlink_to(usb_root / port / "x")
+one, two = cameras.connected(usb_root / "nodes", formats=lambda device: color)
+assert one.key != two.key and one.external and cameras.plugged(usb_root / "nodes") == ["video0", "video1"], "each gets its own settings back"
 best = cameras.best_mode
 assert best([("MJPG", 1280, 720, 30.0), ("MJPG", 640, 480, 30.0), ("YUYV", 640, 480, 30.0)]) == ("MJPG", 640, 480, 30.0)
 assert best([("YUYV", 640, 480, 30.0), ("MJPG", 1280, 720, 60.0), ("MJPG", 1920, 1080, 60.0)]) == ("MJPG", 1280, 720, 60.0), "the fastest, but not a huge picture"
@@ -344,6 +352,8 @@ now = [0.0]
 class Desktop:
   def __init__(self, locked=lambda: False): self.locked, self.steps, self.told = locked, [], []
   def tell(self, _, text): self.told.append(text)
+  mark = lambda: True
+  def shown(self): return Desktop.mark()
   def switch(self, step): self.steps.append(step)
 class Sitter:
   """segments: (seconds, roll); None is an empty chair."""
@@ -394,6 +404,32 @@ sit([(8, None)], Desktop())
 assert seen_phase == "away", "an empty chair is shown as such"
 assert len(sit([(3, 3), (30, 3)])[1].measured) < 340, "a still head is measured 10 times a second"
 assert json.loads(live.State().path.read_text())["phase"] == "watching"
+
+# Without its mark in the bar the camera goes off, also while it is waited for or the screen is locked.
+for desktop in (Desktop(), Desktop(lambda: now[0] > 102)):
+  Desktop.mark = lambda: now[0] < 106
+  try: sit([(60, 3)], desktop); raise AssertionError("it watches on")
+  except live.Unseen: assert now[0] < 107.5
+Desktop.mark = lambda: True
+home, asked = track.Path(tempfile.mkdtemp()), []
+os.environ["XDG_CONFIG_HOME"] = str(home); (home / "omarchy").mkdir()
+real, answer = live.subprocess, "[]"
+live.subprocess = P(run=lambda *_, **__: asked.append(1) or P(stdout=answer), TimeoutExpired=real.TimeoutExpired)
+h = live.Hyprland()
+def changed(text):
+  global answer
+  answer = text
+  (home / "omarchy/shell.json").write_text("{}"); os.utime(home / "omarchy/shell.json", ns=(len(asked) + 1,) * 2)
+  return h.shown()
+assert changed("") and changed("[]"), "a shell that is starting again answers nothing"
+assert changed('[{"id": "yamz8.omakinesis", "enabled": true}]') and h.shown() and h.shown() and len(asked) == 3, "and it is only asked when the settings changed"
+assert not changed('[{"id": "yamz8.omakinesis", "enabled": false}]') and not changed('[{"id": "other", "enabled": true}]')
+live.subprocess = real
+net = track.Path(tempfile.mkdtemp())
+(net / "route").write_text("Iface Destination\n"); (net / "ipv6_route").write_text("0 80 0 lo\n")
+assert not track.on_a_network(net)
+(net / "ipv6_route").write_text("0 80 0 lo\n0 40 0 wlan0\n")
+assert track.on_a_network(net), "the tracking is not loaded where it could report"
 
 # A camera that is unplugged hands over to another one, or is waited for.
 desk, own = F("/dev/video4", "Desk Cam", "b", True, color), F("/dev/video0", "Laptop Cam", "a", False, color)
@@ -827,6 +863,12 @@ assert '"reach"' in next(learn.RUNS.iterdir()).read_text(), "unless asked for"
 p, r = practise("hello", [(1, 3, None, 0)]); p.stop()
 try: p.feed(Sample(t=now[0])); raise AssertionError("it goes on")
 except learn.Finished: pass
+p.index, p.asked, p.began, now[0] = len(learn.LESSONS), "next", now[0], now[0] + 5
+try: p.lost(RuntimeError("The camera stopped sending pictures.")); raise AssertionError("Done has to close the results without a camera too")
+except learn.Finished: pass
+p.asked, now[0] = "", now[0] + 90
+try: p.lost(cameras.NoCamera("")); raise AssertionError("and so does the time")
+except learn.Finished: pass
 track.write_json(track.runtime_folder() / "learn.json", dict(on=True, home=4))
 went, real = [], live.Hyprland.ask
 live.Hyprland.ask = lambda self, command: went.append(command) or "{}"
@@ -860,8 +902,9 @@ for bad in ('{"hold": 0}', '{"angle": "x"}', '{', '[1]', '{"reverse": 1}', '{"gr
 PY
 
 # The command itself, with the camera software, systemd and notifications replaced.
-FAKE=$(mktemp -d)
-trap 'rm -rf "$FAKE"' EXIT
+TEMPORARY=$(mktemp -d)
+trap 'rm -rf "$TEMPORARY"' EXIT
+FAKE="$TEMPORARY/with a space"
 mkdir -p "$FAKE"/{bin,data/omakinesis/{models,venv/bin},stubs,config,home}
 SOFTWARE="$FAKE/data/omakinesis"
 cp "$ROOT/bin/omakinesis" "$FAKE/bin/"

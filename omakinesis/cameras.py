@@ -18,7 +18,7 @@ class NoCamera(RuntimeError):
 class Found:
   device: str
   name: str
-  key: str  # the same camera keeps it when it is plugged in again, whatever /dev/video number it gets
+  key: str  # which camera in which socket: it stays the same whatever /dev/video number it gets
   external: bool | None  # None when the computer doesn't say
   formats: frozenset = frozenset()
 
@@ -57,7 +57,8 @@ def connected(root=NODES, formats=formats) -> list[Found]:
     name = read(node / "name")
     if usb:
       ids = f"{read(usb / 'idVendor')}-{read(usb / 'idProduct')}"
-      serial = hashlib.sha1(f"{read(usb / 'serial')} {name}".encode()).hexdigest()[:8]
+      # The socket too, since two cameras of one model can have the same serial number.
+      serial = hashlib.sha1(f"{read(usb / 'serial')} {name} {usb.name}".encode()).hexdigest()[:8]
       external = {"removable": True, "fixed": False}.get(read(usb / "removable"))
     else:
       ids, serial, external = "camera", hashlib.sha1(name.encode()).hexdigest()[:8], None

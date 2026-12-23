@@ -3,7 +3,7 @@
 The simulated clips show whether the tracker can follow a clean movement in bad light. They are made to fit the
 detectors, so they say nothing about how real people move. The videos show accidents. Neither can choose a winner.
 
-Usage: ~/.local/share/omakinesis/venv/bin/python test/evidence/measure.py   (needs testdata/, see testdata/SOURCES.txt)
+Usage: omakinesis python test/evidence/measure.py   (needs testdata/, see testdata/SOURCES.txt)
 """
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict

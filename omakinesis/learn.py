@@ -7,9 +7,8 @@ import signal
 import time
 
 from .live import Live
-from .track import runtime_folder, write_json
+from .track import RUNS, runtime_folder, write_json
 
-RUNS = Path(__file__).resolve().parents[1] / "runs"
 # kind: the hands or the head it is done with. Each goal is what the movement is called when it has worked.
 LESSONS = (
   dict(id="hello", kind="one", title="Can I see you?", does="Camera and light first",
@@ -81,7 +80,7 @@ class Practice(Live):
     self.pictures, self.before, self.lens = [], None, None
     self.asked = ""  # next or stop, from the buttons
     if save:
-      RUNS.mkdir(exist_ok=True)
+      RUNS.mkdir(parents=True, exist_ok=True)
       self.log = (RUNS / f"learn-{time.strftime('%Y%m%d-%H%M%S')}.jsonl").open("w", buffering=1)
 
   # What the buttons do, at the next picture.
@@ -146,12 +145,17 @@ class Practice(Live):
     camera.face, camera.hand = self.grab is None, self.grab is not None
     camera.resting = False
 
+  def leaving(self) -> bool:
+    return self.asked == "stop" or not self.lesson and (bool(self.asked) or self.clock() - (self.began or self.clock()) > self.END)
+
   def lost(self, error):
-    if self.asked == "stop":
+    if self.leaving():
       raise Finished
     self.note, self.note_until = ("No camera. Plug it in again", "bad"), self.clock() + 2 * self.CHECK
     self.show()
     super().lost(error)
+    if self.leaving():
+      raise Finished
 
   def skip(self):
     return False

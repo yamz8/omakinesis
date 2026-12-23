@@ -25,9 +25,11 @@ Click the mark in the bar, a window lifted off two waves, to turn the camera on 
 
 Pictures are measured in memory and never saved or sent.
 
-The tracking is done by MediaPipe, a library from Google. It [reports to Google](https://developers.google.com/edge/mediapipe/solutions/privacy) how much and how fast it is used (not the pictures, by its own notice), and has no documented switch for that. So `omakinesis` runs it without a network: nothing it tries to report leaves the computer, and if the network can't be closed off, it does not start. Versions before 22 December 2026 did not do this.
+The tracking is done by MediaPipe, a library from Google. It [reports to Google](https://developers.google.com/edge/mediapipe/solutions/privacy) how much and how fast it is used (not the pictures, by its own notice), and has no documented switch for that. So `omakinesis` runs it without a network: nothing it tries to report leaves the computer, and if the network can't be closed off, it does not start. The program itself refuses to load it on a network too. Versions before 22 December 2026 did not do this.
 
-Only the guided `omakinesis test` and `omakinesis learn --save` write measurements down, as numbers in `runs/` in this folder.
+Only the guided `omakinesis test` and `omakinesis learn --save` write measurements down, as numbers in `~/.local/state/omakinesis`. What it did, such as "grab" or "tilt left", goes to the log of your system with the time: `journalctl --user -u omakinesis`.
+
+The camera is never on without the mark in the bar: when the plugin is disabled or removed, it turns off.
 
 ## Settings
 
@@ -51,7 +53,7 @@ Then click the new mark in the bar. The first click opens a window that asks bef
 
 Update with `omarchy plugin update yamz8.omakinesis`. When the camera software has to change too, or a system update brought a new Python, the next click in the bar opens the setup again.
 
-To work on it, clone it anywhere and run `bin/omakinesis setup`, which links the command and the plugin to that folder.
+To work on it, clone it anywhere and run `bin/omakinesis setup`, which links the command and the plugin to that folder. Update such a clone with `git pull` and not with `omarchy plugin update`, which refuses linked plugins and can take uncommitted changes with it.
 
 `omakinesis uninstall` removes everything again. Outside its own folder that is:
 
@@ -60,13 +62,15 @@ To work on it, clone it anywhere and run `bin/omakinesis setup`, which links the
 - the `yamz8.omakinesis` entry in `~/.config/omarchy/shell.json`
 - `~/.config/omarchy/omakinesis.json`, the settings
 
+Measurements that you asked for stay in `~/.local/state/omakinesis`. After `omarchy plugin remove` alone, the first two are left behind.
+
 ## Status
 
 Early. It has been used by one person on one Omarchy laptop, so expect rough edges.
 
 ## Cameras
 
-A camera that is unplugged hands over to another one that is connected, and gets its place back when it is plugged in again; a message says which one is watching. Without another one it waits. A camera named in the settings is waited for, and no other one is used.
+A camera that is unplugged hands over to another one that is connected, and gets its place back when it is plugged in again; a message says which one is watching. Without another one it waits. When a camera is named in the settings, no other one is used. To start, it needs one that is connected.
 
 While nobody moves it looks at about one picture a second, and at every one as soon as something does.
 

@@ -16,6 +16,7 @@ from .decide import Grab, Point, Sample, Stretch, Tilt
 from .track import SLOW, Camera, read_json, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
+PLUGIN = "yamz8.omakinesis"
 LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
 
 
@@ -42,6 +43,10 @@ def settings() -> dict:
   if not values["tilt"] and not values["grab"]:
     raise RuntimeError("Head tilt and grab are both switched off.")
   return values
+
+
+class Unseen(Exception):
+  """The camera must not be on when nothing in the bar shows it."""
 
 
 class State:
@@ -71,6 +76,24 @@ class Hyprland:
 
   def locked(self) -> bool:
     return bool(json.loads(self.ask("j/locked"))["locked"])
+
+  listed_at = None
+
+  def shown(self) -> bool:
+    """Whether the plugin with the mark is still there and enabled. Only asks when Omarchy's settings have changed."""
+    if not Path(__file__).exists():
+      return False
+    path = settings_path().parent / "shell.json"
+    changed = path.stat().st_mtime_ns if path.exists() else 0
+    if changed == self.listed_at:
+      return True
+    try:
+      listed = json.loads(subprocess.run(["omarchy-plugin-list", "--json"], capture_output=True, text=True, timeout=3).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+      return True  # the shell is starting again: it is asked at the next look
+    if listed:
+      self.listed_at = changed
+    return not listed or any(p["id"] == PLUGIN and p["enabled"] for p in listed)
 
   def tell(self, title, text):
     subprocess.run(["omarchy-notification-send", title, text])
@@ -323,8 +346,16 @@ class Live:
           checks -= 1
           if self.better(key):
             return
+        self.look_around()
         if self.desktop.locked() or (slow >= 5 and now - opened > self.RETRY):
           return
+
+  def leaving(self) -> bool:
+    return False
+
+  def look_around(self):
+    if not self.desktop.shown():
+      raise Unseen("Omakinesis is no longer in the bar, so the camera is off.")
 
   def better(self, key) -> bool:
     """Whether another camera than this one should be used, now that something was plugged in."""
@@ -348,7 +379,8 @@ class Live:
     # It looks again now and then in any case: a camera can be listed a moment before it can be used.
     for _ in range(10 if waiting else 1):
       self.sleep(self.CHECK)
-      if self.plugged() != there:
+      self.look_around()
+      if self.plugged() != there or self.leaving():
         break
 
   def run(self):
@@ -359,6 +391,7 @@ class Live:
       while True:
         if self.desktop.locked():
           self.state.show(phase="paused", side="", progress=0)
+          self.look_around()
           self.sleep(self.CHECK)
         else:
           try:
@@ -390,7 +423,7 @@ def run(practice=None, stay=True) -> int:
   except Exception as error:
     # It runs without a terminal, so whatever ends it has to be said on the screen.
     why = str(error)
-    if isinstance(error, (RuntimeError, OSError)):
+    if isinstance(error, (RuntimeError, OSError, Unseen)):
       print(why, flush=True)
     else:
       traceback.print_exc()

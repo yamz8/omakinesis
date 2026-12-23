@@ -1,7 +1,7 @@
 """What the whole program would have done to the windows of people who only talk, sign or gesture. The real tracking and
 rules run on videos in their own time, with a pretend desktop of three windows. Writes nothing.
 
-Usage: ~/.local/share/omakinesis/venv/bin/python test/evidence/accidents.py [--awake] [--tilt] [--seconds N] [video ...]
+Usage: omakinesis python test/evidence/accidents.py [--awake] [--tilt] [--seconds N] [video ...]
   --awake   measure as before resting was added, to compare
 """
 import argparse
