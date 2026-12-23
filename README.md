@@ -47,7 +47,7 @@ Needs Omarchy with its shell.
 omarchy plugin add https://github.com/yamz8/omakinesis --enable
 ```
 
-Then click the new mark in the bar. The first click opens a window that asks before it downloads the camera software: about 190 MB, and 600 MB on the disk. When it is ready, run `omakinesis learn`.
+Then click the new mark in the bar. The first click opens a window that asks before it downloads the camera software: about 170 MB, and 600 MB on the disk. When it is ready, run `omakinesis learn`.
 
 Update with `omarchy plugin update yamz8.omakinesis`. When the camera software has to change too, or a system update brought a new Python, the next click in the bar opens the setup again.
 

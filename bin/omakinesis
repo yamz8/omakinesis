@@ -111,7 +111,7 @@ setup() {
   fi
   if ! has_python || ! has_model face_landmarker.task || ! has_model gesture_recognizer.task; then
     echo "Omakinesis sees movement with MediaPipe, a library from Google, and OpenCV."
-    echo "They go into $SOFTWARE: about 190 MB to download, 600 MB on the disk."
+    echo "They go into $SOFTWARE: about 170 MB to download, 600 MB on the disk."
     echo "They run without a network, and no picture is saved."
     echo
     confirmed "${1:-}" "Download them?" || exit 1
