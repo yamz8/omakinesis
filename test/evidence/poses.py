@@ -1,6 +1,6 @@
 """How well hand shapes are told apart, on labelled photos of people at webcam distance (see testdata/SOURCES.txt).
 
-Usage: .venv/bin/python test/evidence/poses.py   (writes testdata/measured/poses.jsonl)
+Usage: ~/.local/share/omakinesis/venv/bin/python test/evidence/poses.py   (writes testdata/measured/poses.jsonl)
 """
 import json
 import os
