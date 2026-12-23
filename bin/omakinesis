@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Switch workspaces with a head tilt and carry or throw windows by hand, seen by the laptop camera
-# omarchy:args=<on|off|toggle|learn|status|tilt|grab|check|watch|test>
+# omarchy:args=<setup|on|off|toggle|learn|status|tilt|grab|check|watch|test|uninstall>
 
 set -euo pipefail
 
@@ -9,11 +9,21 @@ ROOT=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
 UNIT=omakinesis
 STATE="$XDG_RUNTIME_DIR/omakinesis/state.json"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/omakinesis.json"
+# Not in this folder, because Omarchy refuses to update a plugin that has links in it, and Python's folder is full of them.
+SOFTWARE="${XDG_DATA_HOME:-$HOME/.local/share}/omakinesis"
+PYTHON="$SOFTWARE/venv/bin/python"
+PLUGIN="$HOME/.config/omarchy/plugins/yamz8.omakinesis"
+COMMAND="$HOME/.local/bin/omakinesis"
+MODELS=(
+  "face_landmarker.task 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff face_landmarker/face_landmarker/float16/1"
+  "gesture_recognizer.task 97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482 gesture_recognizer/gesture_recognizer/float16/1"
+)
 
 usage() {
   cat <<EOF
 Usage: omakinesis <command>
 
+  setup     Put the camera software in place, and the command and the mark in the bar
   on        Turn the camera on
   off       Turn it off and release the camera
   toggle    Turn it on or off
@@ -27,6 +37,7 @@ Usage: omakinesis <command>
   watch <tilt|turn|swipe>
             Practice in a camera window; nothing is switched
   test      Compare the three movements, about four minutes
+  uninstall Remove everything that setup put in place, and the settings
 
 Settings: $CONFIG
 EOF
@@ -53,17 +64,151 @@ offline() {
   ' offline "$(id -u)" "$(id -g)" "$@"
 }
 
+# What the software was made for: another version of it, or of Python, needs it to be made again.
+fingerprint() {
+  local version
+  version=$(/usr/bin/python3 -V)
+  { echo "${version%.*}"; cat "$ROOT/requirements.txt"; } | sha256sum | cut -d' ' -f1
+}
+
+has_python() {
+  [[ -x $PYTHON && $(cat "$SOFTWARE/made-for" 2>/dev/null) == $(fingerprint) ]]
+}
+
+has_model() {
+  [[ -s $SOFTWARE/models/$1 ]]
+}
+
 need_software() {
-  if [[ ! -x $ROOT/.venv/bin/python || ! -s $ROOT/models/face_landmarker.task || ! -s $ROOT/models/gesture_recognizer.task ]]; then
-    fail "The camera software is not in place yet. See Setup in $ROOT/README.md"
+  if ! has_python || ! has_model face_landmarker.task || ! has_model gesture_recognizer.task; then
+    if [[ ! -t 2 ]]; then
+      # A click in the bar: the setup needs a window to ask and to show how far it is.
+      omarchy-launch-floating-terminal-with-presentation "'$ROOT/bin/omakinesis' setup"
+      exit 1
+    fi
+    fail "The camera software is not in place yet, or not for this version. Run: $(if [[ -e $COMMAND ]]; then echo omakinesis; else echo "$ROOT/bin/omakinesis"; fi) setup"
   fi
   if ! (offline true) 2>/dev/null; then
     fail "The network can't be closed off for the camera software on this system, so it is not started."
   fi
 }
 
+confirmed() {
+  if [[ $1 == "--yes" ]]; then
+    return 0
+  fi
+  if [[ ! -t 0 ]]; then
+    fail "This asks before it goes on. Run it in a terminal, or add --yes."
+  fi
+  gum confirm "$2"
+}
+
+# Every part is only done when it is missing, so running it again repairs or updates.
+setup() {
+  local model name sum where new
+  if ! (offline true) 2>/dev/null; then
+    fail "The network can't be closed off for the camera software on this system, so it is not installed."
+  fi
+  if ! has_python || ! has_model face_landmarker.task || ! has_model gesture_recognizer.task; then
+    echo "Omakinesis sees movement with MediaPipe, a library from Google, and OpenCV."
+    echo "They go into $SOFTWARE: about 190 MB to download, 600 MB on the disk."
+    echo "They run without a network, and no picture is saved."
+    echo
+    confirmed "${1:-}" "Download them?" || exit 1
+  fi
+
+  if omarchy-cmd-missing v4l2-ctl; then
+    omarchy-pkg-add v4l-utils
+  fi
+  mkdir -p "$SOFTWARE/models"
+  if ! has_python; then
+    if active; then
+      systemctl --user stop "$UNIT"
+    fi
+    echo "Getting the camera software"
+    rm -rf "$SOFTWARE/venv" "$SOFTWARE/made-for"
+    /usr/bin/python3 -m venv "$SOFTWARE/venv"
+    "$PYTHON" -m pip install --disable-pip-version-check --only-binary :all: --progress-bar on -r "$ROOT/requirements.txt"
+    if ! (offline "$PYTHON" -c "import cv2, mediapipe") >/dev/null 2>&1; then
+      fail "The camera software was downloaded, but it does not start on this computer."
+    fi
+    fingerprint >"$SOFTWARE/made-for"
+  fi
+  for model in "${MODELS[@]}"; do
+    read -r name sum where <<<"$model"
+    if ! has_model "$name"; then
+      echo "Getting $name"
+      new="$SOFTWARE/models/$name.new"
+      curl -fsSL --retry 2 -o "$new" "https://storage.googleapis.com/mediapipe-models/$where/$name"
+      if [[ $(sha256sum "$new" | cut -d' ' -f1) != "$sum" ]]; then
+        rm -f "$new"
+        fail "$name is not the file this was made with, so it is not used."
+      fi
+      mv "$new" "$SOFTWARE/models/$name"
+    fi
+  done
+
+  link "$ROOT/bin/omakinesis" "$COMMAND"
+  link "$ROOT" "$PLUGIN"
+  write_settings
+  if ! omarchy-shell shell ping >/dev/null 2>&1; then
+    fail "Everything is in place except the mark in the bar, because the Omarchy shell is not running. Run omakinesis setup again when it is."
+  fi
+  if ! omarchy-plugin-list --json | jq -e 'any(.[]; .id == "yamz8.omakinesis" and .enabled)' >/dev/null; then
+    omarchy-shell shell rescanPlugins >/dev/null
+    for _ in {1..40}; do
+      if omarchy-plugin-list --json | jq -e 'any(.[]; .id == "yamz8.omakinesis")' >/dev/null; then
+        break
+      fi
+      sleep 0.1
+    done
+    omarchy-plugin-enable yamz8.omakinesis
+  fi
+  refresh_shell
+  echo
+  echo "Ready. The camera is off until you turn it on."
+  echo "Learn the movements:  omakinesis learn"
+  echo "Turn it on and off:   omakinesis toggle, or click the mark in the bar"
+}
+
+# A link from $2 to $1, unless it is there already or $2 is the same place.
+link() {
+  if [[ $1 -ef $2 ]]; then
+    return
+  fi
+  if [[ -e $2 ]]; then
+    fail "$2 is there already and belongs to something else, so it is left alone."
+  fi
+  mkdir -p "$(dirname "$2")"
+  ln -sfn "$1" "$2"
+}
+
+uninstall() {
+  local own=false
+  echo "This removes the camera software, the command, the mark in the bar and the settings."
+  if [[ -d $PLUGIN && ! -L $PLUGIN && $PLUGIN -ef $ROOT ]]; then
+    own=true
+    echo "Also $PLUGIN, with any measurements of yours in its runs folder."
+  fi
+  confirmed "${1:-}" "Remove Omakinesis?" || exit 1
+  if active; then
+    systemctl --user stop "$UNIT"
+  fi
+  if [[ $PLUGIN -ef $ROOT ]]; then
+    # The rest goes in any case.
+    omarchy-plugin-remove yamz8.omakinesis --yes || echo "The mark could not be taken out of the bar. Remove it with: omarchy plugin remove yamz8.omakinesis" >&2
+  fi
+  if [[ -L $COMMAND && $(readlink -m "$COMMAND") == "$ROOT/bin/omakinesis" ]]; then
+    rm "$COMMAND"
+  fi
+  rm -rf "$SOFTWARE" "$CONFIG"
+  if [[ $own == "false" ]]; then
+    echo "This folder stays: $ROOT"
+  fi
+}
+
 active() {
-  systemctl --user --quiet is-active "$UNIT"
+  systemctl --user --quiet is-active "$UNIT" 2>/dev/null
 }
 
 phase() {
@@ -178,6 +323,9 @@ set_option() {
 }
 
 case ${1:-} in
+  setup) setup "${2:-}" ;;
+  # Read to its end before it starts, since it can remove this very file.
+  uninstall) { uninstall "${2:-}"; exit; } ;;
   on) turn_on ;;
   off) turn_off ;;
   toggle) if active; then turn_off; else turn_on; fi ;;
@@ -200,7 +348,7 @@ case ${1:-} in
       need_software
     fi
     export PYTHONPATH="$ROOT"
-    offline "$ROOT/.venv/bin/python" -m omakinesis "$@"
+    offline "$PYTHON" -m omakinesis "$@"
     ;;
   clean)
     # Only puts things back and loads no camera software, so it also works when that is what broke.
