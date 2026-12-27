@@ -42,7 +42,7 @@ class Tilt:
     self.armed = False
     self.progress = 0.0
     self._at = self._last = self._calm_from = self._left = self._before = None
-    self._since = self._low = self._high = 0.0
+    self._hold: list[tuple[float, float]] = []
     self._settled = (0.0, 0.0)
 
   def center(self, roll, yaw):
@@ -69,6 +69,7 @@ class Tilt:
 
   def _drop(self):
     self.side, self.progress, self._left = "", 0.0, None
+    self._hold.clear()
 
   def feed(self, s: Sample) -> str | None:
     # Stalled capture must never supply the missing part of a hold. A centered
@@ -106,19 +107,20 @@ class Tilt:
       return None
     if self.side != side:
       self.side, self.progress = "", 0.0
+      self._hold.clear()
       if size < self.angle:
         return None
       if s.t - self._left > self.rise:
         self.armed = False
         return None
-      self.side, self._since, self._low, self._high = side, s.t, size, size
-    self._low, self._high = min(self._low, size), max(self._high, size)
-    if self._high - self._low > self.steady:
-      # Still moving: start the hold again from here.
-      self._since, self._low, self._high = s.t, size, size
+      self.side = side
+    self._keep_steady(s.t, size)
+    if not self._hold:
+      self.side, self.progress = "", 0.0
+      return None
     # Four 200 ms intervals can subtract to 0.7999999999999972 seconds.
     # Don't require a fifth frame just because the camera clock is a float.
-    elapsed = s.t - self._since
+    elapsed = s.t - self._hold[0][0]
     self.progress = 1.0 if math.isclose(elapsed, self.hold, abs_tol=1e-8) else min(1.0, elapsed / self.hold)
     if self.progress < 1.0 or size < self.angle * 0.8:
       return None
@@ -129,6 +131,23 @@ class Tilt:
       self.neutral, self._before = self._before, None
       return None
     return f"{self.name}-{side}"
+
+  def _keep_steady(self, now, size):
+    """Keep the steady part of a tilt as the head settles farther over."""
+    # Existing samples are already within tolerance of each other. Discard
+    # the approach up to the last sample outside the new range. A retreat
+    # beyond that tolerance cancels the entire hold.
+    for i in range(len(self._hold) - 1, -1, -1):
+      t, prior = self._hold[i]
+      if prior - size > self.steady:
+        self._hold.clear()
+        break
+      if size - prior > self.steady or now - t > self.hold + self.gap:
+        del self._hold[:i + 1]
+        break
+    self._hold.append((now, size))
+    while self._hold and self._hold[0][1] < self.angle:
+      self._hold.pop(0)
 
   def _settle(self, t):
     """A posture kept for a long time away from the center becomes the new center."""

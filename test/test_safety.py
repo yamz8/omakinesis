@@ -117,6 +117,22 @@ class Isolation(unittest.TestCase):
           self.assertIsNone(result)
       self.assertEqual(result, None if shortfall else "tilt-right")
 
+  def test_settling_retains_only_the_steady_part_of_a_hold(self):
+    # The first 19-degree reading falls outside the six-degree band.
+    # Only the next five samples span a steady 0.8 seconds at 5 fps.
+    for sign, side in ((1, "right"), (-1, "left")):
+      d = Tilt(hold=.8, smooth=.001)
+      events = [d.feed(Sample(i / 5, roll=sign * x))
+                for i, x in enumerate([0]*6 + [19, 24, 26, 26, 26, 26])]
+      self.assertEqual(events, [None]*11 + ["tilt-" + side])
+
+  def test_unsteady_or_abandoned_tilts_do_not_bank_time(self):
+    for motion in ([19, 24, 26, 26, 26, 12], [25]*4 + [14]*7,
+                   [18, 27]*8, [18, 20, 22, 24, 26, 28, 30]):
+      d = Tilt(hold=.8, smooth=.001)
+      for i, x in enumerate([0]*6 + motion + [0]*6):
+        self.assertIsNone(d.feed(Sample(i / 5, roll=x)), motion)
+
   def test_gap_cannot_complete_a_tilt(self):
     d = Tilt(hold=0.8)
     for i in range(26):
