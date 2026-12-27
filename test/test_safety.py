@@ -1,0 +1,209 @@
+"""Exercise camera ownership, stop paths and diagnostic output with no hardware."""
+
+from contextlib import nullcontext, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from omakinesis import __main__ as cli, cameras, check, guard, live, track, window
+from omakinesis.decide import Sample, Tilt
+
+
+class Isolation(unittest.TestCase):
+  def setUp(self):
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    self.base = Path(tmp.name)
+    self.enterContext(patch.dict(os.environ, XDG_RUNTIME_DIR=tmp.name, XDG_CONFIG_HOME=tmp.name,
+                                 XDG_STATE_HOME=tmp.name, INVOCATION_ID=""))
+    self.desktop = Mock()
+    self.desktop.locked.return_value = False
+    self.desktop.shown.return_value = True
+    self.lens = cameras.Found("/dev/fake", "Fixture", "fixture", True, frozenset(["MJPG"]))
+
+  def test_network_check_requires_readable_tables_but_allows_an_empty_namespace(self):
+    self.assertTrue(track.on_a_network(self.base))
+    (self.base / "route").write_text("")
+    (self.base / "ipv6_route").write_text("0 80 0 lo\n")
+    self.assertFalse(track.on_a_network(self.base))
+    (self.base / "route").write_text("Iface Destination\neth0 0\n")
+    self.assertTrue(track.on_a_network(self.base))
+
+  def test_start_requires_unlocked_screen_and_visible_indicator(self):
+    with patch.object(guard, "Camera") as camera:
+      for locked, why in ((True, guard.Paused), (False, guard.Unseen)):
+        self.desktop.locked.return_value = locked
+        self.desktop.shown.return_value = False
+        with self.assertRaises(why), guard.protected_camera(self.desktop, "auto"):
+          self.fail("should have refused capture")
+      camera.assert_not_called()
+
+  def test_visibility_requires_a_positive_reply_each_time(self):
+    desk = live.Hyprland()
+    replies = [SimpleNamespace(returncode=code, stdout=out) for code, out in
+               [(0, "yes\n"), (0, ""), (1, "yes"), (0, "no")]]
+    with patch("subprocess.run", side_effect=replies + [subprocess.TimeoutExpired("shell", 1)]):
+      self.assertEqual([desk.shown() for i in range(5)], [True, False, False, False, False])
+
+  def test_supervision_does_not_need_frames(self):
+    for method, bad, why in (("locked", True, guard.Paused), ("shown", False, guard.Unseen)):
+      with self.subTest(method=method), patch.object(guard, "Camera") as camera:
+        d = self.desktop
+        d.locked.return_value, d.shown.return_value = False, True
+        with guard.protected_camera(d, "auto"):
+          setattr(getattr(d, method), "return_value", bad)
+          check_access = camera.call_args.kwargs["guard"]
+          deadline = time.monotonic() + 3
+          with self.assertRaises(why):
+            while time.monotonic() < deadline:
+              check_access()
+              time.sleep(.02)
+        camera.return_value.__exit__.assert_called_once()
+
+  def test_failed_decodes_end_stream(self):
+    lens = object.__new__(track.Camera)
+    lens.cap, lens.pictures = Mock(), 0
+    lens.cap.grab.return_value = True
+    lens.cap.retrieve.return_value = False, None
+    with patch.object(track.time, "monotonic", side_effect=[i / 10 for i in range(100)]):
+      with self.assertRaisesRegex(RuntimeError, "usable pictures"):
+        next(lens.samples())
+    self.assertLessEqual(lens.pictures, 31)
+
+  def test_failed_control_writes_preserve_private_recovery_until_success(self):
+    record = track.saved_controls(self.lens.key)
+    values = {"gain": 45, "auto_exposure": 3}
+    track.write_json(record, values)
+    self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+    failed = subprocess.CompletedProcess(["fixture"], 1, "", "busy")
+    with patch("subprocess.run", side_effect=[failed, subprocess.TimeoutExpired("v4l2-ctl", 1)]) as write:
+      with self.assertRaisesRegex(RuntimeError, "Will retry"):
+        track.restore_controls([self.lens])
+      self.assertEqual(write.call_count, 2)
+      self.assertTrue(all(c.kwargs["timeout"] <= 1 for c in write.call_args_list))
+    track.restore_controls([])
+    self.assertEqual(track.read_json(record), values)
+    with patch.object(cameras, "set_controls") as apply:
+      self.lens.device = "/dev/replugged"
+      track.restore_controls([self.lens])
+      apply.assert_called_once_with("/dev/replugged", values)
+    self.assertFalse(record.exists())
+
+  def test_failed_cleanup_reports_failure_but_clears_indicator(self):
+    with patch.object(live, "restore_controls", side_effect=RuntimeError("busy")), \
+         patch.object(live, "Hyprland") as desktop, redirect_stdout(io.StringIO()):
+      for mode in ("preview", "watch", "check", "test"):
+        live.State().show(phase="watching")
+        self.assertEqual(live.clean(mode), 1)
+        self.assertEqual(track.read_json(live.State().path)["phase"], "off")
+      desktop.assert_not_called()
+
+  def test_exact_hold_counts_at_five_fps_but_short_hold_does_not(self):
+    for shortfall in (0, .001):
+      d = Tilt(hold=.8)
+      t = 0.
+      for i in range(134):
+        result = d.feed(Sample(t - (shortfall if i == 133 else 0), roll=0 if i < 129 else 24))
+        t += .2
+        if i < 133:
+          self.assertIsNone(result)
+      self.assertEqual(result, None if shortfall else "tilt-right")
+
+  def test_gap_cannot_complete_a_tilt(self):
+    d = Tilt(hold=0.8)
+    for i in range(26):
+      self.assertIsNone(d.feed(Sample(i / 20, roll=0 if i < 20 else 24)))
+    self.assertGreater(d.progress, 0)
+    self.assertIsNone(d.feed(Sample(5.25, roll=24)))
+    self.assertEqual(d.progress, 0)
+    self.assertFalse(d.armed)
+
+  def test_wake_after_blurred_frame_has_no_credit_for_idle_time(self):
+    clock = [100.]
+    def frames(skip):
+      for i in [*range(60), 80, 100, *range(120, 151)]:
+        clock[0] = 100 + i / 20
+        camera.pictures = i
+        yield Sample(clock[0], roll=0 if i < 120 else None if i == 120 else 24, yaw=0)
+    camera = SimpleNamespace(samples=frames, rate=20, promised=20, face=True, dim=False, pictures=0)
+    switched = []
+    self.desktop.switch.side_effect = lambda step: switched.append((clock[0], step))
+    app = live.Live(live.DEFAULTS, self.desktop, live.State(), clock=lambda: clock[0],
+                    camera=lambda *a, **k: nullcontext(camera), plugged=lambda: [])
+    with redirect_stdout(io.StringIO()):
+      app.watch()
+    self.assertEqual([step for _, step in switched], ["+1"])
+    self.assertGreaterEqual(switched[0][0], 106.85)
+
+  def test_either_fist_can_grab_after_two_palms(self):
+    for which in (0, 1):
+      with self.subTest(which=which), redirect_stdout(io.StringIO()):
+        carry = Mock(held=None, sides=None)
+        app = live.Live(live.DEFAULTS | dict(grab=True, stretch=True), self.desktop, live.State(), carry=lambda d: carry)
+        carry.around.return_value = carry.target.return_value = [0, 0, 100, 100]
+        for i in range(32):
+          a, b = (i < 16 or which != 0), (i < 16 or which != 1)
+          app.feed(Sample(i / 20, hand_x=.2, hand_y=.4, hand_size=.1, palm=a, reach=2 if a else .8,
+                          other=(.7, .4, .1, b, 2 if b else .8)))
+        self.assertTrue(app.grab.holding)
+        self.assertEqual(app.grabs, 1)
+        carry.lift.assert_called_once()
+
+  def test_check_does_not_pass_a_missing_hand(self):
+    camera = SimpleNamespace(name="Fixture", size=(800, 600), rate=30, promised=30, dim=False, exposure="auto")
+    output = io.StringIO()
+    with patch.object(cameras, "connected", return_value=[self.lens]), \
+         patch.object(check, "timed", return_value=([Sample(1, roll=0, light=100)], 30, 24)), redirect_stdout(output):
+      self.assertEqual(check.run("auto", lambda w: nullcontext(camera)), 0)
+    self.assertIn("No hand was seen", output.getvalue())
+    self.assertNotIn("Looks good", output.getvalue())
+
+  def diagnostic(self, *args, interrupted=False):
+    samples = [Sample(i / 10, roll=0, yaw=0, light=160) for i in range(4000)]
+    camera = Mock(name="fixture", rate=30)
+    camera.name = "Fixture"
+    camera.samples.return_value = iter(samples)
+    display = MagicMock()
+    if interrupted:
+      display.paint.side_effect = window.Closed
+    with patch.object(sys, "argv", ["omakinesis", *args]), patch.object(cli, "RUNS", self.base / "runs"), \
+         patch.object(live, "Hyprland", return_value=self.desktop), patch("signal.signal"), \
+         patch("subprocess.run"), patch.object(cli, "protected_camera", return_value=nullcontext(camera)) as guarded, \
+         patch.object(window, "Window", return_value=display), redirect_stdout(io.StringIO()):
+      self.assertEqual(cli.main(), 0)
+      guarded.assert_called_once_with(self.desktop, "auto")
+    display.close.assert_called_once()
+    self.assertEqual(track.read_json(live.State().path)["phase"], "off")
+
+  def test_watch_is_unrecorded_even_on_window_close(self):
+    self.diagnostic("watch", "tilt", "--seconds", "1")
+    self.diagnostic("watch", "turn", interrupted=True)
+    self.assertFalse((self.base / "runs").exists())
+
+  def test_guided_recording_uses_live_thresholds_and_replays(self):
+    live.settings_path().parent.mkdir()
+    live.settings_path().write_text('{"hold": 1.1, "angle": 21}')
+    self.diagnostic("test", "--count", "1", "--natural", "1")
+    log, = (self.base / "runs").glob("*.jsonl")
+    self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+    self.assertEqual(log.parent.stat().st_mode & 0o777, 0o700)
+    notes = [json.loads(line)["note"] for line in log.read_text().splitlines() if '"note"' in line]
+    self.assertEqual((notes[0]["hold"], notes[0]["angle"]), (1.1, 21))
+    self.assertIn("result", notes[-1])
+    replay = Path(__file__).parent / "evidence" / "replay.py"
+    result = subprocess.run([sys.executable, str(replay), str(log)], capture_output=True, text=True, timeout=10)
+    self.assertEqual(result.returncode, 0, result.stderr)
+    self.assertIn("hold 1.1", result.stdout)
+    self.assertIn("asked tilts that switched 0", result.stdout)
+
+
+if __name__ == "__main__":
+  unittest.main()

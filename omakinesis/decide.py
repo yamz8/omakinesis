@@ -71,6 +71,11 @@ class Tilt:
     self.side, self.progress, self._left = "", 0.0, None
 
   def feed(self, s: Sample) -> str | None:
+    # Stalled capture must never supply the missing part of a hold. A centered
+    # detector can still wake after intentionally skipping quiet frames.
+    if self._last is not None and s.t - self._last > self.gap and not self.centered:
+      self._drop()
+      self.armed, self._at, self._calm_from = False, None, None
     raw = self.read(s)
     if raw is None:
       # One missed picture is nothing. After a longer gap the head may be anywhere, so it has to be calm again first.
@@ -111,7 +116,10 @@ class Tilt:
     if self._high - self._low > self.steady:
       # Still moving: start the hold again from here.
       self._since, self._low, self._high = s.t, size, size
-    self.progress = min(1.0, (s.t - self._since) / self.hold)
+    # Four 200 ms intervals can subtract to 0.7999999999999972 seconds.
+    # Don't require a fifth frame just because the camera clock is a float.
+    elapsed = s.t - self._since
+    self.progress = 1.0 if math.isclose(elapsed, self.hold, abs_tol=1e-8) else min(1.0, elapsed / self.hold)
     if self.progress < 1.0 or size < self.angle * 0.8:
       return None
     self._drop()
@@ -285,6 +293,9 @@ class Grab:
   def interested(self) -> bool:
     return self.engaged or self._still_from is not None
 
+  def nearer(self, x, y, s):
+    return self._at is None or s.hand_x is None or math.dist(self._at, (x, y)) < math.dist(self._at, (s.hand_x, s.hand_y or 0))
+
   def _same_hand(self, s) -> bool:
     """Another hand shows as an impossible speed. Its name is no help: a fist is often taken for the other hand."""
     if self._at is None:
@@ -310,7 +321,7 @@ class Grab:
   def feed(self, s: Sample) -> str | None:
     if s.hand_x is None or s.reach is None or not self._same_hand(s):
       if self._seen is not None:
-        flying = self.holding and (self._flying(self._seen) or self._left() or self.over)
+        flying = self.holding and (self.over or self._flying(self._seen) or self._left())
         # A thrown hand blurs or leaves the picture, and waiting for it would make the throw feel slow.
         if s.t - self._seen > (self.GONE if flying else self.lost if self.holding else self.fresh):
           return self._end(s.t, flying)
@@ -325,8 +336,8 @@ class Grab:
     if self.holding:
       self._trail = [p for p in self._trail if s.t - p[0] <= 0.6] + [(s.t, *here)]
       if self._lasted(s.t, s.palm or s.reach > self.opened):
-        return self._end(s.t, self._flying(self._turning) or self.over)
-      self.flying = self._flying(s.t)
+        return self._end(s.t, self.over or self._flying(self._turning))
+      self.flying = self._flying(self._turning if self._turning is not None else s.t)
       # An opening hand shifts a little, and that must not nudge the window.
       if s.reach < (self.closed + self.opened) / 2:
         self.move = tuple((f.feed(s.t, x) - a) / min(self._size, self.NEAR) for f, x, a in zip(self._filters, here, self._start))
@@ -479,11 +490,13 @@ class Stretch:
           return "hold"
         return None
       self._turning = None
-      if s.reach < self.closed and reach > self.OPENED:
-        self._single = self._single or t
-        if t - self._single >= self.alone:
+      if min(s.reach, reach) < self.closed and max(s.reach, reach) > self.OPENED:
+        side = "one" if s.reach < self.closed else "other"
+        if self._single is None or self._single[0] != side:
+          self._single = side, t
+        if t - self._single[1] >= self.alone:
           self.reset()
-          return "one"
+          return side
         return None
       self._single = None
     # One of two palms is often not recognized in a picture, though its fingers are clearly stretched.

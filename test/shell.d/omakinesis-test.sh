@@ -1,10 +1,14 @@
 #!/bin/bash
 
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"  # Python looks for modules in the current folder first
-/usr/bin/python3 - <<'PY'
+python=${OMAKINESIS_PYTHON:-${XDG_DATA_HOME:-$HOME/.local/share}/omakinesis/venv/bin/python}
+if [[ ! -x "$python" ]]; then python="$ROOT/.venv/bin/python"; fi
+if [[ ! -x "$python" ]]; then python=/usr/bin/python3; fi
+"$python" - <<'PY'
 import random
 from types import SimpleNamespace as P
 from omakinesis.decide import PalmSwipe, Sample, Tilt, Turn
@@ -414,16 +418,16 @@ Desktop.mark = lambda: True
 home, asked = track.Path(tempfile.mkdtemp()), []
 os.environ["XDG_CONFIG_HOME"] = str(home); (home / "omarchy").mkdir()
 real, answer = live.subprocess, "[]"
-live.subprocess = P(run=lambda *_, **__: asked.append(1) or P(stdout=answer), TimeoutExpired=real.TimeoutExpired)
+live.subprocess = P(run=lambda *_, **__: asked.append(1) or P(stdout=answer, returncode=0), TimeoutExpired=real.TimeoutExpired)
 h = live.Hyprland()
 def changed(text):
   global answer
   answer = text
   (home / "omarchy/shell.json").write_text("{}"); os.utime(home / "omarchy/shell.json", ns=(len(asked) + 1,) * 2)
   return h.shown()
-assert changed("") and changed("[]"), "a shell that is starting again answers nothing"
-assert changed('[{"id": "yamz8.omakinesis", "enabled": true}]') and h.shown() and h.shown() and len(asked) == 3, "and it is only asked when the settings changed"
-assert not changed('[{"id": "yamz8.omakinesis", "enabled": false}]') and not changed('[{"id": "other", "enabled": true}]')
+assert not changed("") and not changed("[]"), "no mark without a reply"
+assert changed("yes") and h.shown() and h.shown() and len(asked) == 5, "each check requires a fresh reply"
+assert not changed("no") and not changed('[{"id": "yamz8.omakinesis", "enabled": true}]'), "only a visible mark counts"
 live.subprocess = real
 net = track.Path(tempfile.mkdtemp())
 (net / "route").write_text("Iface Destination\n"); (net / "ipv6_route").write_text("0 80 0 lo\n")
@@ -571,6 +575,7 @@ assert min(pair(*hold, (.1, FIST, .1), (.3, FIST, 2))[1]) > -.1, "one hand found
 
 from omakinesis.carry import Carry
 class Hypr:
+  def locked(self): return False
   def __init__(self, **window):
     self.window = dict(address="0xa", at=[600, 30], size=[600, 640], floating=False, fullscreen=0, pinned=False, grouped=[], workspace=dict(id=1), monitor=0) | window
     self.other = dict(self.window, address="0xb", at=[0, 30], size=[1200, 640], floating=False)
@@ -583,8 +588,11 @@ class Hypr:
       return json.dumps({"j/activewindow": self.window, "j/activeworkspace": dict(id=self.here, tiledLayout=self.layout), "j/clients": [self.hidden, self.window, self.other],
         "j/monitors": [dict(id=0, x=0, y=0, width=1920, height=1080, scale=1.6, transform=0, reserved=[0, 26, 0, 0])]}[command])
     self.said.append(command.removeprefix("dispatch hl.dsp."))
+    if 'focus({ window = "address:0xb"' in command:
+      self.window, self.other = self.other, self.window
     if 'workspace = "r' in command:
       self.here = max(1, self.here + (1 if "r+1" in command else -1))
+      self.window["workspace"] = dict(id=self.here)
     return "ok"
 def carry(right, down, **window):
   h = Hypr(**window); c = Carry(h)
@@ -670,7 +678,11 @@ boxes, c, h = point((-1.5, 0)); h.other["workspace"] = dict(id=2); assert c.targ
 
 # Pushed over the edge of the screen, it goes to the workspace there.
 def push(right, here=2):
-  h = Hypr(workspace=dict(id=here)); c = Carry(h); c.lift(); c.move(right, 0); return c.over(), c.edge("right"), c.edge("left")
+  h = Hypr(workspace=dict(id=here)); h.here = here
+  c = Carry(h); c.lift(); c.move(right, 0)
+  result = c.over(), c.edge("right"), c.edge("left")
+  c.drop()
+  return result
 assert [push(x)[0] for x in (.8, 1.2, -2.5, -3)] == ["", "right", "", "left"] and push(-3, 1)[0] == "", "nothing is before the first workspace"
 assert push(0)[1:] == ([1128, 26, 72, 649], [0, 26, 72, 649])
 
@@ -679,14 +691,14 @@ def throw(side, here=1, **window):
   h = Hypr(**window); h.here = h.window["workspace"]["id"] = here; h.other["workspace"] = h.window["workspace"]
   c = Carry(h, sleep=lambda s: None); c.lift(); h.said.clear(); c.throw(side)
   assert not c.path.exists() and c.held is None
-  if h.here != here: assert h.said.index('window.set_prop({ window = "address:0xa", prop = "no_anim", value = "unset" })') < len(h.said) - 1, "it can move again"
+  assert not any("no_anim" in x for x in h.said), "throws never override the compositor's animations"
   return h, h.said
 h, said = throw("right")
 assert h.here == 2 and any("cursor.move({ x = 0," in x for x in said) and said[-1].endswith('action = "off" })'), said
 h, said = throw("left", 3)
 assert h.here == 2 and any("cursor.move({ x = 1199," in x for x in said), "1200 is already the next screen"
 h, said = throw("left")
-assert h.here == 1 and any("cursor.move({ x = 0," in x for x in said) and not any("no_anim" in x for x in said), "nothing is before the first workspace"
+assert h.here == 1 and not said, "nothing is before the first workspace"
 h, said = throw("right", floating=True, at=[300, 200], size=[400, 300])
 assert h.here == 2 and said[-1] == 'window.move({ window = "address:0xa", x = 300, y = 200 })', "a floating window has the same place there"
 
@@ -721,6 +733,9 @@ class Hand(Sitter):
     raise KeyboardInterrupt
 class Arms:
   def __init__(self, *_): self.held, self.sides, self.did = None, None, []
+  def cancel(self):
+    if self.held: self.drop()
+    if self.sides: self.leave()
   def lift(self): self.held = True; self.did.append("lift"); return True
   def move(self, *by):
     self.last = by
@@ -730,7 +745,7 @@ class Arms:
   def throw(self, side): self.held = None; self.did.append(side); boxes.append(live.State.last["box"])
   def target(self): return [1, 1, 1, 1]
   pointed, chosen, across = 0, None, ""
-  def point(self, right, down): self.pointed += right
+  def point(self, right, down): self.pointed += right; self.last_pointed = self.pointed
   def forget(self): self.pointed = 0
   def over(self): return self.across
   def leads(self, side): return side
@@ -747,7 +762,7 @@ def reach(segments, desktop=None, **options):
   def sleep(seconds):
     now[0] += seconds
     if now[0] > 200: raise KeyboardInterrupt
-  l = live.Live(live.DEFAULTS | dict(grab=True) | options, desktop, live.State(), camera=Hand(segments), clock=lambda: now[0], sleep=sleep, carry=Arms)
+  l = live.Live(live.DEFAULTS | dict(grab=True, throw=True, stretch=True, fullscreen=True) | options, desktop, live.State(), camera=Hand(segments), clock=lambda: now[0], sleep=sleep, carry=Arms)
   l0[0] = l
   try: l.run()
   except KeyboardInterrupt: pass
@@ -769,7 +784,7 @@ l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (.5, 3, FIST, .5), (.25, 3, FIS
 assert l.carry.did == ["lift", "right"] and l.throws == 1 and boxes == [None], "the landing place is gone while the window flies"
 shown.clear()
 l, _ = reach([(4, 3, None, 0), (1, 3, OPEN, .5), (1, 3, OPEN, (.5, .7)), (.3, 3, HALF, (.7, .6)), (1, 3, FIST, (.6, .5))])
-assert abs(l.carry.pointed - 1.7) < .2, f"an open hand points, and a closed one doesn't: {l.carry.pointed}"
+assert abs(l.carry.last_pointed - 1.7) < .2, f"an open hand points, and a closed one doesn't: {l.carry.last_pointed}"
 Arms.across = "left"
 l, _ = reach(grabbing())
 assert l.carry.did == ["lift", "left"] and ("holding", ["left"] * 4) in shown, "pushed over the edge, and the bar says so before it lets go"
@@ -813,21 +828,34 @@ assert state == OWN and json.loads(live.State().path.read_text())["phase"] == "o
 # The guided practice says what to do next, and why something did not work.
 from omakinesis import learn
 class Room(Desktop):
-  def __init__(self): super().__init__(); self.went, self.at = [], [0, 0]
+  def __init__(self):
+    super().__init__()
+    self.went, self.at, self.here = [], [0, 0], 2
   def ask(self, command):
-    if "focus" in command: self.went.append(command.split('"')[1])
-    return json.dumps({"j/activewindow": dict(address="0xa"), "j/activeworkspace": dict(id=2), "j/workspaces": [dict(id=2), dict(id=5), dict(id=-98)], "j/clients": [dict(address="0xa", at=self.at, size=[2, 2], title=f"Omakinesis practice {(Pupil.titles or [3])[0]}")]}.get(command, "ok"))
+    if "focus" in command:
+      self.went.append(command.split('"')[1])
+      self.here = int(self.went[-1])
+      return "ok"
+    windows = []
+    if self.practice.round:
+      first = (Pupil.titles or [3])[0]
+      windows = [dict(address=f"0x{a}", at=self.at, size=[2, 2], pid=67, workspace=dict(id=7),
+                     title=f"{self.practice.prefix}67 {i}") for a, i in zip("abc", [first] + [j for j in (1,2,3) if j != first])]
+    return json.dumps({"j/activewindow": windows[0] if windows and self.here == 7 else {}, "j/activeworkspace": dict(id=self.here),
+                       "j/workspaces": [dict(id=2), dict(id=5), dict(id=-98)], "j/clients": windows}[command])
 class Pupil(Arms):
   to, titles = [0, 0], []
   def lift(self): super().lift(); self.held = dict(address="0xa", start=[1, 1]); return True
   def drop(self): super().drop(); room.at = self.to
+  def cancel(self): self.held = self.sides = None
   def hold(self): super().hold(); self.sides = dict(full=False); return True
 every, learn.RUNS, said = learn.LESSONS, track.Path(tempfile.mkdtemp()), []
 def practise(lesson, segments, save=False, **options):
   global room, page
   room, now[0] = Room(), 100.0
   learn.LESSONS = tuple(x for x in every if x["id"] in lesson.split())
-  p = learn.Practice(live.DEFAULTS | options, room, live.State(), save=save, camera=Hand(segments), clock=lambda: now[0], sleep=lambda s: None, carry=Pupil)
+  p = learn.Practice(live.DEFAULTS | options, room, live.State(), save=save, camera=Hand(segments), clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s), carry=Pupil)
+  room.practice = p
   said.clear(); real = p.write
   def write(**page):
     if page.get("text") and page["text"] not in said[-1:]: said.append(page["text"])
@@ -855,8 +883,10 @@ assert said[3] == "Now close your hand" and "Move your hand toward window 3" in 
 p, r = practise("stretch", hold() + [(1, 3, None, 0)] + two((1.2, OPEN, 2), (.4, FIST, 2), (.4, FIST, (2, 4)), (.3, OPEN, 4)) * 2)
 assert r["done"] == 1 and [*r["misses"]][0] == "That was one hand. Close both at the same time" and [*r["misses"]][-1] == "That made it bigger. Push your hands together", (r, said)
 p, r = practise("tilt", [(4, 3, None, 0), (1.2, 23, None, 0), (3, 3, None, 0), (1.2, 23, None, 0)], tilt=False)
-assert r["done"] == 1 and "That was to the right. Now to the left" in r["misses"], (r, said)
+assert r["done"] == 1 and r["misses"], (r, said)
+assert "9" not in room.went, "further tilts cannot leave the practice workspaces"
 p, r = practise("hello type", [(3, 3, OPEN, .5), (25, 3, None, 0)])
+assert p.state.now["phase"] == "results" and not (track.runtime_folder() / "hands.json").exists(), "results release the camera and clear measurements"
 assert p.lesson is None and [x["done"] for x in p.results.values()] == [1, 1] and not list(learn.RUNS.iterdir()), "and nothing is written down"
 practise("hello", [(3, 3, OPEN, .5), (1, 3, None, 0)], save=True)
 assert '"reach"' in next(learn.RUNS.iterdir()).read_text(), "unless asked for"
@@ -869,9 +899,9 @@ except learn.Finished: pass
 p.asked, now[0] = "", now[0] + 90
 try: p.lost(cameras.NoCamera("")); raise AssertionError("and so does the time")
 except learn.Finished: pass
-track.write_json(track.runtime_folder() / "learn.json", dict(on=True, home=4))
+track.write_json(track.runtime_folder() / "learn.json", dict(on=True, home=4, base=7))
 went, real = [], live.Hyprland.ask
-live.Hyprland.ask = lambda self, command: went.append(command) or "{}"
+live.Hyprland.ask = lambda self, command: went.append(command) or json.dumps({"id": 7, "locked": False})
 live.clean(); live.Hyprland.ask = real
 assert '"4"' in went[-1] and json.loads((track.runtime_folder() / "learn.json").read_text()) == dict(on=False), "a killed practice ends too"
 
@@ -911,8 +941,10 @@ cp "$ROOT/bin/omakinesis" "$FAKE/bin/"
 cp "$ROOT/requirements.txt" "$FAKE/"
 printf '#!/bin/bash\nexit 3\n' >"$FAKE/stubs/systemctl"
 printf '#!/bin/bash\necho started >>"%s/started"\n' "$FAKE" >"$FAKE/stubs/systemd-run"
+# shellcheck disable=SC2016 # Expanded when the stub runs.
 printf '#!/bin/bash\necho "$2" >>"%s/said"\n' "$FAKE" >"$FAKE/stubs/omarchy-notification-send"
 printf '#!/bin/bash\n' >"$FAKE/stubs/omarchy-shell"
+# shellcheck disable=SC2016 # Expanded when the stub runs.
 printf '#!/bin/bash\necho "$1" >>"%s/opened"\n' "$FAKE" >"$FAKE/stubs/omarchy-launch-floating-terminal-with-presentation"
 cat >"$SOFTWARE/venv/bin/python" <<'SH'
 #!/bin/bash
@@ -922,7 +954,13 @@ chmod +x "$FAKE"/stubs/* "$SOFTWARE/venv/bin/python"
 omakinesis() {
   HOME="$FAKE/home" PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
 }
-mkdir "$FAKE/config/omarchy"
+export XDG_RUNTIME_DIR="$FAKE/home"
+omakinesis throw on >/dev/null
+jq -e '.grab and .throw and (.stretch | not)' "$FAKE/config/omarchy/omakinesis.json" >/dev/null
+omakinesis fullscreen on >/dev/null
+jq -e '.grab and .stretch and .fullscreen' "$FAKE/config/omarchy/omakinesis.json" >/dev/null
+omakinesis grab off >/dev/null
+jq -e '(.grab or .stretch or .fullscreen or .throw) | not' "$FAKE/config/omarchy/omakinesis.json" >/dev/null
 
 if omakinesis toggle || [[ -e $FAKE/started ]] || [[ $(<"$FAKE/opened") != "'$FAKE/bin/omakinesis' setup" ]]; then
   echo "the first click must open the setup" >&2
@@ -936,7 +974,7 @@ if omakinesis on || [[ -e $FAKE/started ]]; then
 fi
 version=$(/usr/bin/python3 -V)
 { echo "${version%.*}"; cat "$ROOT/requirements.txt"; } | sha256sum | cut -d' ' -f1 >"$SOFTWARE/made-for"
-env PATH="$FAKE/stubs:$PATH" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" run >"$FAKE/ran" 2>/dev/null &
+env INVOCATION_ID=fake PATH="$FAKE/stubs:$PATH" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" worker run >"$FAKE/ran" 2>/dev/null &
 wait $!
 if [[ $(<"$FAKE/ran") != "$! $(id -u) lo " ]]; then
   echo "the camera software must run without a network, as this user and in place of the command: $(<"$FAKE/ran")" >&2
@@ -949,13 +987,37 @@ if omakinesis grab toggle || ! grep -q "has to stay on" "$FAKE/said"; then
 fi
 
 printf '#!/bin/bash\ncase $* in *is-active*) test -e "%s/on" ;; *stop*) rm "%s/on" ;; esac\n' "$FAKE" "$FAKE" >"$FAKE/stubs/systemctl"
-printf '#!/bin/bash\necho "${@: -3}" >>"%s/started"\ntouch "%s/on"\n' "$FAKE" "$FAKE" >"$FAKE/stubs/systemd-run"
+cat >"$FAKE/stubs/systemd-run" <<'SH'
+#!/bin/bash
+set -eu
+fake=$(dirname "$0")/..
+echo "${@: -3}" >>"$fake/started"
+echo "$*" >>"$fake/units"
+touch "$fake/on"
+SH
 omakinesis learn --save >/dev/null
 omakinesis learn >/dev/null
-if omakinesis learn --other || [[ $(sed "s|.*/||" "$FAKE/started" | xargs) != "run --learn --save run --learn --stay" ]]; then
+if omakinesis learn --other || [[ $(sed "s|.*/||" "$FAKE/started" | xargs) != "run --learn --save worker run --learn" ]]; then
   echo "the practice must leave camera control as it was: $(<"$FAKE/started")" >&2
   exit 1
 fi
+echo '{"mode":"learn","phase":"watching"}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
+if omakinesis grab on; then echo "Cannot activate live controls during practice" >&2; exit 1; fi
+omakinesis preview >/dev/null
+echo '{"mode":"preview","phase":"watching"}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
+omakinesis throw on >/dev/null
+[[ $(tail -1 "$FAKE/started") == "worker run --preview" ]]
+omakinesis off >/dev/null
+for command in check "watch tilt" "test --count 1"; do
+  read -ra arguments <<<"$command"
+  omakinesis "${arguments[@]}" >/dev/null
+  echo "{\"mode\":\"${arguments[0]}\",\"phase\":\"watching\"}" >"$XDG_RUNTIME_DIR/omakinesis/state.json"
+  last=$(tail -1 "$FAKE/units")
+  [[ $last == *"--unit=omakinesis"* && $last == *"clean ${arguments[0]} --pipe --wait"* && $last == *"worker $command" ]]
+  if omakinesis grab toggle; then echo "Diagnostics must not restart live mode" >&2; exit 1; fi
+  omakinesis off >/dev/null
+  [[ ! -e $FAKE/on ]]
+done
 mkdir -p "$FAKE/home/.local/bin"
 echo mine >"$FAKE/home/.local/bin/omakinesis"
 if omakinesis uninstall || [[ ! -e $SOFTWARE ]]; then

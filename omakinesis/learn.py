@@ -2,10 +2,14 @@
 this adds what to do next, and why something did not work."""
 
 import json
-from pathlib import Path
+import math
+import os
+import secrets
 import signal
 import time
 
+from . import calibration
+from .carry import PracticeCarry
 from .live import Live
 from .track import RUNS, runtime_folder, write_json
 
@@ -59,16 +63,25 @@ class Finished(Exception):
 
 class Practice(Live):
   TYPING = 20.0  # seconds
-  END = 60.0     # seconds that the results stay, or the camera would be on for nothing
+  END = 60.0     # seconds to read the results after releasing the camera
   NOTE = 2.2     # seconds that the reason for a miss stays on the screen
   GOOD = 1.2     # and that something worked
   PAUSE = 1.6    # seconds between two lessons
   BUSY = 15      # pictures a second below which following a hand feels slow
   NEAR = 0.26    # of the picture; a larger hand leaves it with the next movement
 
-  def __init__(self, options, desktop, state, save=False, **more):
-    super().__init__(options | dict(grab=True, tilt=True), desktop, state, **more)
+  def __init__(self, options, desktop, state, save=False, calibrate=False, **more):
+    more.setdefault("carry", PracticeCarry)
+    self.normal = dict(options)
+    self.training = options | dict(grab=True, tilt=True, throw=True, stretch=True, fullscreen=True)
+    super().__init__(dict(self.training), desktop, state, **more)
     self.with_hands, self.folder = self.grab, runtime_folder()
+    self.session = secrets.token_hex(8)
+    self.registered, self.waiting, self.paused = {}, None, False
+    self.carry.allowed, self.carry.destination = self.allowed, self.destination
+    self.calibration = calibration.Calibration() if calibrate else None
+    self.recommendation = ""
+    self.movement = 0.0
     # Ready for hands in every lesson, also when the camera is opened again during the one for the head.
     self.camera = lambda which, hand, opened=self.camera: opened(which, hand=True)
     self.page, self.points = {}, None
@@ -80,8 +93,10 @@ class Practice(Live):
     self.pictures, self.before, self.lens = [], None, None
     self.asked = ""  # next or stop, from the buttons
     if save:
-      RUNS.mkdir(parents=True, exist_ok=True)
-      self.log = (RUNS / f"learn-{time.strftime('%Y%m%d-%H%M%S')}.jsonl").open("w", buffering=1)
+      RUNS.mkdir(mode=0o700, parents=True, exist_ok=True)
+      RUNS.chmod(0o700)
+      path = RUNS / f"learn-{time.strftime('%Y%m%d-%H%M%S')}-{self.session}.jsonl"
+      self.log = open(path, "x", buffering=1, opener=lambda p, flags: os.open(p, flags, 0o600))
 
   # What the buttons do, at the next picture.
   def next(self, *_): self.asked = self.asked or "next"
@@ -94,55 +109,157 @@ class Practice(Live):
   def goal(self): return self.lesson["goals"][self.at] if self.lesson and self.at < len(self.lesson["goals"]) else ""
 
   def run(self):
-    ask = self.desktop.ask
-    self.home = json.loads(ask("j/activeworkspace")).get("id", 1)
-    # With an empty workspace on both sides, so that no throw or tilt ends among the person's own windows.
-    self.base = max([w.get("id", 0) for w in json.loads(ask("j/workspaces"))] + [self.home]) + 2
     try:
+      self.look_around()
+      self.home = self.here()
+      if self.desktop.locked() or type(self.home) is not int or self.home <= 0:
+        raise RuntimeError("Start practice from an unlocked, numbered workspace.")
+      # Reserve one workspace on each side. Recheck their contents before every action.
+      self.base = max([w.get("id", 0) for w in self.query("workspaces")] + [self.home]) + 2
       write_json(self.folder / "hands.json", dict(hands=[]))
-      self.turn_to(0)
-      super().run()
-    except Finished:
-      pass
+      try:
+        self.turn_to(0)
+        if self.paused:
+          raise RuntimeError("Could not open a separate practice workspace.")
+        super().run()
+      except Finished:
+        if self.index == len(LESSONS):
+          self.results_screen()
+      finally:
+        self.write(on=False)
+        if not self.desktop.locked() and self.inside(self.here()):
+          self.go(self.home)
     finally:
-      self.write(on=False)
-      self.go(self.home)
+      (self.folder / "hands.json").unlink(missing_ok=True)
       if self.log:
-        self.log.write(json.dumps(dict(results=self.results)) + "\n")
-        self.log.close()
+        with self.log:
+          self.log.write(json.dumps(dict(results=self.results)) + "\n")
       print(self.summary(), flush=True)
 
+  def results_screen(self):
+    """The camera context has closed. Wait for Done, Escape, a lock or the timeout."""
+    self.state.show(phase="results", camera="", fps=0, face=False, handSeen=False,
+                    hand="", box=None, palm=0, way="", side="", progress=0)
+    until = self.clock() + self.END
+    while not self.asked and self.clock() < until and not self.desktop.locked():
+      self.sleep(0.2)
+
+  def query(self, what):
+    return json.loads(self.desktop.ask(f"j/{what}"))
+
+  def here(self):
+    return self.query("activeworkspace").get("id")
+
+  def inside(self, workspace):
+    return type(workspace) is int and abs(workspace - self.base) <= 1
+
   def go(self, workspace):
-    self.desktop.ask(f'dispatch hl.dsp.focus({{ workspace = "{workspace}" }})')
+    if self.desktop.locked() or type(workspace) is not int or workspace <= 0:
+      return False
+    reply = self.desktop.ask(f'dispatch hl.dsp.focus({{ workspace = "{workspace}" }})')
+    return reply == "ok" and self.here() == workspace
+
+  @property
+  def prefix(self):
+    return f"Omakinesis practice {self.session} {self.round} "
+
+  def allowed(self, window, here):
+    identity = self.registered.get(window.get("address"))
+    return bool(identity and self.inside(here) and window.get("workspace", {}).get("id") == here
+                and (window.get("pid"), window.get("title")) == identity)
+
+  def ready(self):
+    """Bind this round to exactly three new windows from one shell process.
+    Refuse stale titles, reused addresses and any personal window entering the lesson."""
+    here = self.here()
+    if not self.inside(here):
+      return False
+    clients = [w for w in self.query("clients") if self.inside(w.get("workspace", {}).get("id"))]
+    if len(clients) != 3:
+      return False
+    if not self.registered:
+      pid = clients[0].get("pid")
+      if here != self.base or type(pid) is not int or pid <= 0:
+        return False
+      if any(w.get("pid") != pid or w["workspace"]["id"] != self.base or not w.get("address") for w in clients):
+        return False
+      if {w.get("title") for w in clients} != {f"{self.prefix}{pid} {n}" for n in range(1, 4)}:
+        return False
+      self.registered = {w["address"]: (pid, w["title"]) for w in clients}
+    if len(self.registered) != 3 or not all(self.allowed(w, w["workspace"]["id"]) for w in clients):
+      return False
+    active = self.query("activewindow")
+    # A tilt can enter an empty neighbour. Only the head lesson can work there.
+    return self.allowed(active, here) if active else self.lesson["kind"] == "head" and here != self.base
+
+  def destination(self, here, side):
+    if not self.inside(here):
+      return None
+    target = here + (1 if side == "right" else -1)
+    if self.inside(target) and here == self.here() and self.ready() and not self.desktop.locked():
+      return target
+    return None
+
+  def switch(self, step):
+    if self.lesson["kind"] == "none":
+      return True  # count an accidental tilt without leaving the typing workspace
+    target = self.destination(self.here(), "right" if step == "+1" else "left")
+    if target is None or not self.go(target):
+      self.miss("Stay on the practice workspaces. Tilt the other way first")
+      return False
+    return True
 
   def write(self, **page):
-    page |= dict(home=self.home)
+    page |= dict(home=self.home, base=self.base, prefix=self.prefix)
     if page != self.page:
       self.page = page
       write_json(self.folder / "learn.json", page)
 
   def turn_to(self, index):
     """The next lesson starts with all practice windows in their place again."""
-    self.let_go()
-    self.let_go_of_sides()
+    self.cancel()
     self.index, self.at, self.next_at, self.began = index, 0, 0.0, None
     self.note, self.prompt, self.seen_from = ("", ""), ("" if index else "One moment, the camera is starting", ""), None
     if self.lesson:
       self.results[self.lesson["id"]] = dict(title=self.lesson["title"], done=0, of=len(self.lesson["goals"]), misses={})
-      self.grab = self.with_hands if self.lesson["kind"] != "head" else None
+      kind = self.lesson["kind"]
+      self.options = dict(self.normal) if kind == "none" else self.training | dict(tilt=kind == "head", grab=kind != "head")
+      self.grab = self.with_hands if self.options["grab"] else None
       self.with_hands.reset()
-      self.options["tilt"], self.tilt, self.still = self.lesson["kind"] == "head", None, []
+      self.second_grab = False
+      self.stretch.reset()
+      self.carry.forget()
+      self.carry.fullscreen = self.options["fullscreen"]
+      self.tilt, self.still = None, []
       self.fresh_windows()
+    elif self.calibration:
+      proposal = self.calibration.proposal()
+      if proposal:
+        calibration.save(proposal)
+        hand = f", hand sensitivity ×{proposal['hand_scale']}" if "hand_scale" in proposal else ""
+        self.recommendation = f"Suggested tilt {proposal['angle']}°, hold {proposal['hold']} s{hand}. To use these settings after practice, run omakinesis apply-calibration."
+      else:
+        self.recommendation = "No new settings suggested. Complete four tilts to calibrate."
     self.show()
 
   def fresh_windows(self):
-    self.go(self.base)
+    here = self.here()
+    if ((not self.round and here != self.home) or (self.round and not self.inside(here))
+        or any(self.inside(w.get("workspace", {}).get("id")) and not self.allowed(w, w["workspace"]["id"]) for w in self.query("clients"))
+        or not self.go(self.base)):
+      self.paused = True
+      return
+    self.registered, self.waiting, self.paused = {}, self.clock(), False
     self.round += 1
 
   def aim(self, camera, s):
     super().aim(camera, s)
     self.lens = camera
-    camera.face, camera.hand = self.grab is None, self.grab is not None
+    if self.lesson and self.lesson["kind"] == "none":
+      if self.grab is None:
+        camera.face, camera.hand = True, False
+      return  # the typing check uses exactly the active controls and sampling policy
+    camera.face, camera.hand = self.options["tilt"], self.grab is not None
     camera.resting = False
 
   def leaving(self) -> bool:
@@ -158,7 +275,24 @@ class Practice(Live):
       raise Finished
 
   def skip(self):
-    return False
+    return bool(self.lesson and self.lesson["kind"] == "none" and not self.asked and super().skip())
+
+  def look_around(self):
+    # Live calls this even while locked, when no picture can deliver the Stop request.
+    if self.lesson and self.asked == "stop":
+      raise Finished
+    super().look_around()
+
+  def watch(self):
+    # Time spent locked, looking for a camera or switching lenses never counts as a quiet typing interval.
+    self.began = self.seen_from = None
+    if self.calibration:
+      self.calibration.reset_tilt()
+    try:
+      super().watch()
+    finally:
+      self.lens = self.last = self.points = None
+      (self.folder / "hands.json").unlink(missing_ok=True)
 
   def did(self, what):
     super().did(what)
@@ -176,6 +310,7 @@ class Practice(Live):
       else:
         self.miss(f"That was window {taken}. Move your open hand until the border is around window {goal[-1]}")
     elif what == "grab":
+      self.movement = 0.0
       h = self.carry.held
       self.before = h and (h["address"], list(h["start"]))
       if kind == "two":
@@ -190,6 +325,11 @@ class Practice(Live):
     elif what == "drop" and goal == "drop" and not self.moved():
       self.miss("It is back where it was. Move it over another window")
     elif what == goal or (goal, what) == ("bigger", "full screen"):
+      if self.calibration:
+        if what == "drop":
+          self.calibration.carried(self.movement)
+        elif what.startswith("tilt "):
+          self.calibration.tilted()
       self.reach()
       if what != goal:
         self.fresh_windows()
@@ -199,15 +339,15 @@ class Practice(Live):
         self.fresh_windows()  # the others are on the workspace it came from
 
   def title(self, address) -> str:
-    return next((w["title"] for w in json.loads(self.desktop.ask("j/clients")) if w["address"] == address), "")
+    return self.registered.get(address, (None, ""))[1]
 
   def moved(self) -> bool:
     if not self.before:
-      return True
-    for w in json.loads(self.desktop.ask("j/clients")):
-      if w["address"] == self.before[0]:
+      return False
+    for w in self.query("clients"):
+      if w["address"] == self.before[0] and self.allowed(w, self.here()):
         return any(abs(w["at"][i] + w["size"][i] / 2 - self.before[1][i]) > 5 for i in (0, 1))
-    return True
+    return False
 
   def reach(self):
     self.at += 1
@@ -229,16 +369,41 @@ class Practice(Live):
     self.last = s
     if self.asked == "stop" or (self.asked and not self.lesson):
       raise Finished
+    if self.lesson and (self.paused or self.desktop.locked() or not self.ready()):
+      if self.waiting is None:
+        self.waiting = s.t
+        self.cancel()
+        if self.calibration:
+          self.calibration.reset_tilt()
+        self.tilt, self.still, self.seen_from = None, [], None
+        self.began = None
+        self.state.show(side="", progress=0, hand="", palm=0, box=None, way="")
+      if s.t - self.waiting > 20:
+        raise Finished
+      if s.t - self.waiting > 1:
+        self.say("Practice paused. Return to the practice windows or press Stop", "bad")
+      return
+    self.waiting = None
     if self.asked or (self.next_at and s.t >= self.next_at):
       self.asked = ""
       self.turn_to(self.index + 1)
+      if not self.lesson:
+        raise Finished
+      return
+    if self.next_at and self.lesson and self.lesson["kind"] == "none":
+      return
     if not self.lesson:
       self.began = self.began or s.t
       if s.t - self.began > self.END:
         raise Finished
       return
     self.pictures = [t for t in self.pictures if s.t - t < 2] + [s.t]
+    if self.calibration and self.goal.startswith("tilt ") and self.tilt:
+      roll = None if s.roll is None else s.roll - self.tilt.neutral
+      self.calibration.observe(s.t, roll, self.goal)
     super().feed(s)
+    if self.calibration and self.carry.held and self.grab:
+      self.movement = max(self.movement, math.hypot(*self.grab.move))
     self.began = self.began or s.t
     if self.goal == "seen":
       seen = s.hand_x is not None and s.reach is not None and s.reach > 1.5
@@ -246,8 +411,16 @@ class Practice(Live):
       if seen and s.t - self.seen_from > 2:
         self.results["hello"]["check"] = dict(pictures=self.speed(), light=round(s.light or 0), hand=round(s.hand_size or 0, 2), warning=self.warning(s))
         self.reach()
-    elif self.goal == "quiet" and s.t - self.began > self.TYPING:
-      self.reach()
+    elif self.goal == "quiet" and not self.next_at and s.t - self.began > self.TYPING:
+      if self.results["type"]["misses"]:
+        self.cancel()
+        self.say("An unintended movement interrupted typing", "bad")
+        self.next_at = self.clock() + self.NOTE
+      elif self.options["tilt"] and (self.tilt is None or s.t - self.last_face > self.ALONE):
+        self.miss("I couldn't track your head well enough to verify quiet typing")
+        self.next_at = self.clock() + self.NOTE
+      else:
+        self.reach()
     # What went wrong has been read once the next try is on its way.
     shown = s.t - (self.note_until - self.NOTE)
     if self.note[1] == "bad" and shown > 0.8 and (self.with_hands.armed or self.stretch.armed or self.carry.held or self.carry.sides):
@@ -325,14 +498,14 @@ class Practice(Live):
     if not self.lesson:
       self.write(on=True, end=[dict(title=r["title"], done=r["done"], of=r["of"], missed=sum(r["misses"].values()),
                                     why=max(r["misses"], key=r["misses"].get, default="")) for r in self.results.values()],
-                 round=self.round, windows=0)
+                 round=self.round, windows=0, recommendation=self.recommendation)
       return
     l, now = self.lesson, self.clock()
     text, tone = self.note if now < self.note_until else self.prompt
     left = max(0, round(self.TYPING - (now - (self.began or now)))) if l["kind"] == "none" else 0
     self.write(on=True, id=l["id"], kind=l["kind"], index=self.index, count=len(LESSONS), title=l["title"], does=l["does"], how=l["how"], goal=self.goal,
                goals=[NAMES[g] for g in l["goals"]], at=self.at, text=text, tone=tone, warn=self.warning(self.last) if self.last else "",
-               left=left, round=self.round, windows=3)
+               left=left, round=self.round, windows=0 if self.paused else 3)
 
   def draw(self, s):
     """What the camera sees, as lines: the points of the hands, or how the head leans."""

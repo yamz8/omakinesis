@@ -1,0 +1,117 @@
+#!/bin/bash
+# Exercise setup locally, with pre-provisioned stand-ins for all camera dependencies.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+checkout="$tmp/user's checkout"
+software="$tmp/data/omakinesis"
+tools="$tmp/tools"
+mkdir -p "$checkout/bin" "$software"/{models,venv/bin} "$tools"
+cp bin/omakinesis "$checkout/bin/"
+cp requirements.txt "$checkout/"
+version=$(/usr/bin/python3 -V)
+{ echo "${version%.*}"; cat "$checkout/requirements.txt"; } | sha256sum | cut -d' ' -f1 >"$software/made-for"
+for model in face_landmarker gesture_recognizer; do
+  echo "placeholder" >"$software/models/$model.task"
+done
+
+# Give setup only the commands needed for its local work. No access to desktop
+# programs, package managers, camera tools or download clients through PATH.
+for tool in cat cut dirname id jq ln mkdir readlink sha256sum; do
+  ln -s "$(command -v "$tool")" "$tools/$tool"
+done
+cat >"$tools/stub" <<'SH'
+#!/bin/bash
+set -eu
+name=${0##*/}
+case "$name $*" in
+  "unshare "*" true") exit 0 ;;
+  "omarchy-cmd-missing v4l2-ctl") exit 1 ;;
+  "systemctl --user --quiet is-active omakinesis") exit 3 ;;
+  "omarchy-notification-send "*) exit 0 ;;
+  "omarchy-shell shell ping"|"omarchy-shell shell rescanPlugins"|"omarchy-shell -q yamz8.omakinesis refresh") ;;
+  "omarchy-plugin-list --json")
+    enabled=false
+    if [[ -f $HOME/enabled ]]; then enabled=true; fi
+    echo "[{\"id\":\"yamz8.omakinesis\",\"enabled\":$enabled}]"
+    ;;
+  "omarchy-plugin-enable yamz8.omakinesis") echo yes >"$HOME/enabled" ;;
+  *) echo "$name $*" >>"$XDG_DATA_HOME/unexpected"; exit 1 ;;
+esac
+echo "$name $*" >>"$HOME/calls"
+SH
+chmod +x "$tools/stub"
+for tool in unshare omarchy-cmd-missing systemctl systemd-run omarchy-notification-send omarchy-shell \
+            omarchy-plugin-list omarchy-plugin-enable omarchy-pkg-add curl v4l2-ctl; do
+  ln -s stub "$tools/$tool"
+done
+ln -s "$tools/stub" "$software/venv/bin/python"
+
+new_home() {
+  home="$tmp/$1"
+  command_path="$home/.local/bin/omakinesis"
+  plugin="$home/.config/omarchy/plugins/yamz8.omakinesis"
+  config="$home/config/omarchy/omakinesis.json"
+  mkdir -p "$home/runtime"
+}
+
+setup() {
+  env -i HOME="$home" PATH="$tools" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$tmp/data" \
+    XDG_RUNTIME_DIR="$home/runtime" XDG_STATE_HOME="$home/state" XDG_CACHE_HOME="$home/cache" \
+    PIP_NO_INDEX=1 PIP_CONFIG_FILE=/dev/null "$1" setup --yes </dev/null >"$home/out" 2>&1
+}
+
+new_home cold
+setup "$checkout/bin/omakinesis"
+[[ -L $command_path && $command_path -ef $checkout/bin/omakinesis ]]
+[[ -L $plugin && $plugin -ef $checkout ]]
+[[ $(stat -c '%a' "$config") == 600 ]]
+jq -e '.tilt == true and .hold == 0.8 and .grab == false and .throw == false and .stretch == false and .fullscreen == false' "$config" >/dev/null
+grep -Fxq 'omarchy-plugin-enable yamz8.omakinesis' "$home/calls"
+grep -Fxq 'omarchy-shell -q yamz8.omakinesis refresh' "$home/calls"
+
+# Main's manual installer already created these links. Preserve both links and
+# any user settings when upgrading, including when invoked through the link.
+new_home upgrade
+mkdir -p "$(dirname "$command_path")" "$(dirname "$plugin")" "$(dirname "$config")"
+ln -s "$checkout/bin/omakinesis" "$command_path"
+ln -s "$checkout" "$plugin"
+echo '{"tilt":true,"grab":true,"angle":21,"hold":1.2,"reverse":true}' >"$config"
+echo yes >"$home/enabled"
+before=$(stat -c '%d:%i' "$command_path" "$plugin")
+cp "$config" "$home/original"
+setup "$command_path"
+cmp "$config" "$home/original"
+[[ $before == "$(stat -c '%d:%i' "$command_path" "$plugin")" ]]
+if grep -Eq 'enable|rescanPlugins' "$home/calls"; then
+  echo "An already enabled checkout was enabled again." >&2
+  exit 1
+fi
+
+# Even a dangling link can belong to a checkout on a disconnected drive.
+for target in command plugin; do
+  for state in present dangling; do
+    new_home "$target-$state"
+    if [[ $target == command ]]; then
+      link="$command_path"
+      other="$plugin"
+    else
+      link="$plugin"
+      other="$command_path"
+    fi
+    mkdir -p "$(dirname "$link")"
+    if [[ $state == present ]]; then mkdir "$home/unrelated"; fi
+    ln -s "$home/unrelated" "$link"
+    if setup "$checkout/bin/omakinesis"; then
+      echo "Unexpectedly accepted an unrelated $state $target link." >&2
+      exit 1
+    fi
+    grep -Fq "$link" "$home/out"
+    [[ $(readlink "$link") == "$home/unrelated" && ! -L $other && ! -e $other ]]
+    [[ ! -e $config && ! -e $home/calls ]]
+  done
+done
+[[ ! -e $tmp/data/unexpected && $software/venv/bin/python -ef $tools/stub ]]
+echo "ok - setup creates private defaults, preserves upgrades, and declines conflicting links"

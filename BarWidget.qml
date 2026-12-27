@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.Commons
 import qs.Ui
 
@@ -8,33 +9,96 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // The bar exists once per monitor, the service once. Reading _services makes this follow the service's arrival.
+  // One instance per monitor, one service. The privacy check must see a real
+  // widget, including after the shell replaces the service during a reload.
   readonly property var service: {
     var shell = bar ? bar.shell : null
-    var _ = shell ? shell._services : null
-    return shell && typeof shell.serviceFor === "function" ? shell.serviceFor("yamz8.omakinesis") : null
+    // Some hosts publish the service map directly. The scoped plugin API uses serviceFor alone.
+    var _ = shell && "_services" in shell ? shell._services : null
+    return shell && typeof shell.serviceFor === "function" ? shell.serviceFor(moduleName) : null
   }
+  readonly property bool acceptsUnderFullscreen: true
+  readonly property bool attached: !!bar && !bar.barHidden && !inTraySection && visible && opacity > 0
+    && button.visible && button.opacity > 0 && width > 0 && height > 0
+    && !!root.QsWindow.window && root.QsWindow.window.visible && mark.status === FontLoader.Ready
+
+  onServiceChanged: if (service) service.registerMark(root)
+  Component.onDestruction: if (service) service.unregisterMark(root)
+
   property string phase: service ? service.phase : "off"
+  readonly property string mode: service ? service.mode : "live"
+  property bool opened: false
+  function close() { opened = false }
 
-  // The mark is a window lifted off two waves, drawn by tools/mark.py: filled while it follows you, outlined when off,
-  // and without its waves when it is on with nobody to follow.
+  function run(action) {
+    close()
+    // The first click is also how the software is installed, before there is a PATH entry.
+    var program = decodeURIComponent(Qt.resolvedUrl("bin/omakinesis").toString().replace(/^file:\/\//, ""))
+    if (action === "check") {
+      // This launcher takes one shell command. Quote the resolved path, even inside a directory named with an apostrophe.
+      Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", "'" + program.replace(/'/g, "'\\''") + "' check"])
+    } else {
+      Quickshell.execDetached([program].concat(action.split(" ")))
+    }
+  }
+
+  // The shared bar tooltip may interpret markup. The raw name is only shown in plain text.
+  function plainTip(value) {
+    return String(value).replace(/</g, "‹").replace(/>/g, "›").replace(/[\x00-\x1f\x7f]/g, " ")
+  }
+
   FontLoader { id: mark; source: Qt.resolvedUrl("fonts/omakinesis.ttf") }
-  readonly property var icons: ({ off: "\ue001", starting: "\ue001", watching: "\ue000", away: "\ue002", dark: "\ue002", paused: "\ue002", lost: "\ue002" })
-
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   WidgetButton {
-    anchors.fill: parent
     id: button
+    anchors.fill: parent
     bar: root.bar
-    text: root.icons[root.phase] || root.icons.off
+    text: root.phase === "off" || root.phase === "results" ? "\ue001" : root.phase === "starting" || root.phase === "watching" ? "\ue000" : "\ue002"
     fontFamily: mark.name
-    dimmed: root.phase === "off"
-    tooltipText: strings.t(root.phase in root.icons ? root.phase : "off")
+    active: root.phase === "starting"
+    dimmed: root.phase === "off" || root.phase === "results"
+    tooltipText: {
+      var s = root.service
+      var title = root.phase === "off" ? strings.t("off") : strings.t("status").arg(strings.t("mode." + root.mode)).arg(strings.t(root.phase))
+      if (root.phase === "results") return title + "\n" + strings.t("closeHint")
+      if (s && s.camera && root.phase !== "off") title += "\n" + root.plainTip(s.camera)
+      return title + "\n" + strings.t(s && s.options.grab ? "grabOn" : "grabOff")
+        + "\n" + strings.t(root.phase === "off" ? "startHint" : "stopHint")
+    }
     onPressed: button => {
-      // By its place in this folder, since the command itself is only there after the setup, which the first click starts.
-      var command = "'" + decodeURIComponent(Qt.resolvedUrl("bin/omakinesis").toString().replace("file://", "")).replace(/'/g, "'\\''") + "'"
-      if (root.bar) root.bar.run(command + (button === Qt.RightButton ? " grab toggle" : " toggle"))
+      if (button === Qt.RightButton) {
+        if (!root.opened && root.service) root.service.readOptions()
+        root.opened = !root.opened
+      } else if (button === Qt.LeftButton) {
+        root.run(root.phase === "off" ? "toggle" : "off")
+      }
+    }
+  }
+
+  PopupCard {
+    id: popup
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    open: root.opened
+    contentWidth: popup.fittedContentWidth(Style.space(350))
+    contentHeight: popup.fittedContentHeight(form.implicitHeight)
+
+    Flickable {
+      anchors.fill: parent
+      clip: true
+      contentWidth: width
+      contentHeight: form.implicitHeight
+      boundsBehavior: Flickable.StopAtBounds
+      onVisibleChanged: if (!visible) contentY = 0
+
+      CameraControls {
+        id: form
+        width: parent.width
+        service: root.service
+        onRun: action => root.run(action)
+      }
     }
   }
 }

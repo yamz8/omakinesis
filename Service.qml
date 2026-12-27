@@ -16,7 +16,59 @@ Item {
   property var manifest: null
   property string omarchyPath: ""
 
+  Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  property var marks: []
+  function registerMark(item) {
+    if (marks.indexOf(item) === -1) marks = marks.concat([item])
+  }
+  function unregisterMark(item) {
+    marks = marks.filter(m => m && m !== item)
+  }
+
+  // A fullscreen window covers the bar. Keep a camera mark above it so both
+  // hands can still return from fullscreen. A hidden or missing bar fails closed.
+  readonly property bool covered: marks.some(m => m && m.attached && m.underFullscreen)
+  readonly property bool watching: phase !== "off" && phase !== "paused" && phase !== "lost" && phase !== "results"
+  function hasMark() {
+    return phase !== "off" && phase !== "results" && marks.some(m => m && m.service === root && m.phase === phase && m.attached
+      && (!m.underFullscreen || !watching || panel.contentRevealed))
+  }
+
+  function readObject(raw) {
+    try {
+      var data = JSON.parse(raw)
+      if (data && typeof data === "object" && !Array.isArray(data)) return data
+    } catch (error) {}
+    return {}
+  }
+  function fraction(value) {
+    return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+  }
+  readonly property string home: Quickshell.env("HOME")
+  WatchedFile {
+    id: settingsFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || root.home + "/.config") + "/omarchy/omakinesis.json"
+  }
+  WatchedFile {
+    id: suggestion
+    path: (Quickshell.env("XDG_STATE_HOME") || root.home + "/.local/state") + "/omakinesis/calibration.json"
+  }
+  function readOptions() {
+    settingsFile.reread()
+    suggestion.reread()
+  }
+  readonly property var options: readObject(settingsFile.text)
+  readonly property var proposed: readObject(suggestion.text)
+
   property string phase: "off"
+  property string mode: "live"
+  property string camera: ""
+  property int fps: 0
+  property var face: null
+  property var handSeen: null
+  property string action: ""
+  property var actionId: null
   property string side: ""
   property real progress: 0
   property bool done: false
@@ -33,28 +85,45 @@ Item {
   onTiltingChanged: if (tilting && hand === "") shownHand = ""
 
   function apply(json) {
-    var next
-    try { next = JSON.parse(json) } catch (error) { return }
-    phase = String(next.phase || "off")
-    var nextSide = next.side === "left" || next.side === "right" ? next.side : ""
+    var next = readObject(json)
+    phase = ["starting", "watching", "paused", "away", "dark", "lost", "results"].includes(next.phase) ? next.phase : "off"
+    mode = ["learn", "check", "watch", "test", "preview"].includes(next.mode) ? next.mode : "live"
+    camera = typeof next.camera === "string" ? next.camera.slice(0, 100) : ""
+    fps = Number.isFinite(next.fps) && next.fps > 0 && next.fps < 1000 ? Math.round(next.fps) : 0
+    face = typeof next.face === "boolean" ? next.face : null
+    handSeen = typeof next.handSeen === "boolean" ? next.handSeen : null
+    var event = typeof next.action === "string" ? next.action.slice(0, 64) : ""
+    if (mode === "preview" && watching && event && (actionId !== next.actionId || event !== action))
+      feedback.restart()
+    else if (mode !== "preview" || !watching || !event)
+      feedback.stop()
+    action = event
+    actionId = next.actionId
+    var nextSide = watching && (next.side === "left" || next.side === "right") ? next.side : ""
     if (nextSide !== "") {
       // Stays full for a moment after the switch, so that it is seen to have counted.
-      done = next.progress >= 1
+      progress = fraction(next.progress)
+      done = progress >= 1
       if (done) linger.restart()
       shownSide = nextSide
-      progress = Number(next.progress) || 0
+    } else if (!done || !watching) progress = 0
+    if (!watching) {
+      done = false
+      linger.stop()
     }
     side = nextSide
-    palm = Number(next.palm) || 0
-    var nextHand = ["palm", "ready", "holding", "spread"].indexOf(next.hand) >= 0 ? next.hand : ""
+    palm = watching ? fraction(next.palm) : 0
+    var nextHand = watching && ["palm", "ready", "holding", "spread"].indexOf(next.hand) >= 0 ? next.hand : ""
     // Only from one landing place to another. A new border is where it belongs at once.
     frame.gliding = (nextHand === "holding" && hand === "holding" || nextHand === "ready" && hand === "ready" || nextHand === "spread" && (hand === "spread" || hand === "ready")) && box !== null
-    box = Array.isArray(next.box) && next.box.length === 4 ? next.box : null
+    box = nextHand && Array.isArray(next.box) && next.box.length === 4
+      && next.box.every(v => Number.isFinite(v) && Math.abs(v) <= 100000) ? next.box : null
     way = nextHand === "holding" && (next.way === "left" || next.way === "right") ? next.way : ""
     hand = nextHand
   }
   property string shownSide: "right"
 
+  Timer { id: feedback; interval: 1500 }
   Timer { id: linger; interval: 350; onTriggered: root.done = false }
 
   FileView {
@@ -64,7 +133,7 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: root.apply(text())
-    onLoadFailed: { root.phase = "off"; root.side = ""; root.hand = ""; root.box = null }
+    onLoadFailed: root.apply("{}")
   }
 
   // The guided practice, only there while it runs.
@@ -75,7 +144,7 @@ Item {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: { try { root.lesson = JSON.parse(text()) } catch (error) {} }
+    onLoaded: root.lesson = root.readObject(text())
     onLoadFailed: root.lesson = ({})
   }
   Loader {
@@ -86,18 +155,46 @@ Item {
   IpcHandler {
     target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
-    function refresh(): string { file.reload(); lessonFile.reload(); return "ok" }
-    function state(): string { return JSON.stringify({ phase: root.phase, side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
+    function refresh(): string { file.reload(); lessonFile.reload(); root.readOptions(); return "ok" }
+    function visible(): string { return root.hasMark() ? "yes" : "no" }
+    function state(): string { return JSON.stringify({ phase: root.phase, mode: root.mode, marked: root.hasMark(), side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
   }
 
   OverlayWindow {
     id: panel
-    shown: root.showing
+    shown: root.showing || root.watching && (root.covered || feedback.running)
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "omakinesis"
     mask: Region {}
     // A movement is somebody at the computer, like a key.
     IdleInhibitor { window: panel; enabled: root.showing }
+
+    Rectangle {
+      z: 1
+      anchors.top: parent.top
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.topMargin: Style.space(48)
+      visible: root.watching && (root.covered || feedback.running)
+      color: Commons.Color.popups.background
+      border.color: Commons.Color.accent
+      radius: Style.cornerRadius
+      width: Math.min(parent.width, caption.implicitWidth + Style.space(28))
+      height: caption.implicitHeight + Style.space(12)
+      Text {
+        id: caption
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - Style.space(28))
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        text: feedback.running ? strings.t("previewAction").arg(strings.t("action." + root.action, root.action))
+          : strings.t("cameraOn").arg(strings.t("mode." + root.mode))
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+      }
+    }
 
     Item {
       id: frame
@@ -160,7 +257,7 @@ Item {
     Rectangle {
       id: disc
       // For a tilt, and for a hand when there is no window to draw around.
-      visible: !root.boxed
+      visible: root.showing && !root.boxed
       readonly property real line: Style.space(6)
       width: Style.space(96)
       height: width

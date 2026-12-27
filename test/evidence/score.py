@@ -16,6 +16,8 @@ DATA = ROOT / "testdata/measured"
 
 def load(path):
   lines = [json.loads(x) for x in path.read_text().splitlines()]
+  if len(lines) < 2 or "info" not in lines[0]:
+    sys.exit(f"Incomplete measurements in {path}.")
   return lines[0]["info"], [Sample(**x) for x in lines[1:]]
 
 
@@ -43,6 +45,7 @@ def match(events, windows):
 def calibrated(detector, samples, seconds=3.0):
   """The same start as the app: the first seconds with a face give the normal posture."""
   seen = [s for s in samples if s.roll is not None]
+  if not seen: return detector
   first = [s for s in seen if s.t < seen[0].t + seconds]
   detector.center(statistics.median(s.roll for s in first), statistics.median(s.yaw for s in first))
   return detector
@@ -59,7 +62,7 @@ def natural(tilt):
   return rows
 
 
-def trial(path):
+def trial(path, tilt):
   """A recorded guided test by a real person: what fired within four seconds of each cue."""
   cues, samples, neutral = [], [], (0.0, 0.0)
   for row in map(json.loads, path.read_text().splitlines()):
@@ -70,7 +73,7 @@ def trial(path):
       cues.append((row["note"]["t"], row["note"]["cue"]))
     elif "neutral" in row["note"]:
       neutral = row["note"]["neutral"], row["note"]["neutral_yaw"]
-  detectors = [Tilt(), Turn(), PalmSwipe()]
+  detectors = [Tilt(**tilt), Turn(), PalmSwipe()]
   for d in detectors[:2]:
     d.center(*neutral)
   events = [(s.t, e) for s in samples for d in detectors if (e := d.feed(s))]
@@ -99,7 +102,7 @@ def swipes(label):
     delays += more
     for a, go, *_ in info["plan"]:
       seen += [s.palm for s in samples if a <= s.t < go]
-  return total, delays, sum(seen) / len(seen)
+  return total, delays, sum(seen) / max(1, len(seen))
 
 
 def line(name, counts, delays, extra=""):
@@ -109,23 +112,33 @@ def line(name, counts, delays, extra=""):
 
 
 if __name__ == "__main__":
-  tilt = dict(zip(("angle", "hold"), map(float, sys.argv[1:3])))
-  print("Head tilts, time from the start of the tilt")
+  if not any(any(DATA.glob(f"{prefix}-*.jsonl")) for prefix in ("tilts", "swipes", "video")):
+    sys.exit(f"No measured data found in {DATA}.")
+  from omakinesis.live import DEFAULTS
+  tilt = dict(angle=DEFAULTS["angle"], hold=DEFAULTS["hold"]) | dict(zip(("angle", "hold"), map(float, sys.argv[1:3])))
+  if any(DATA.glob("tilts-*.jsonl")):
+    print(f"Head tilts at {tilt['angle']}°, hold {tilt['hold']} s, time from start")
   for label in ("bright-30", "bright-10", "bright-5", "room-30", "dim-30"):
-    line(label, *tilts(label, tilt))
-  print("Palm swipes, time from the start of the swipe")
+    counts, delays = tilts(label, tilt)
+    if sum(counts):
+      line(label, counts, delays)
+  if any(DATA.glob("swipes-*.jsonl")):
+    print("Palm swipes, time from the start of the swipe")
   for label in ("bright-30", "bright-10", "room-30", "dim-30"):
     counts, delays, palm = swipes(label)
-    line(label, counts, delays, f"palm recognized in {palm:.0%} of still frames")
-  print("Accidents, people talking or signing      minutes  face    tilt  turn swipe")
+    if sum(counts):
+      line(label, counts, delays, f"palm recognized in {palm:.0%} of still frames")
   rows = natural(tilt)
+  if rows:
+    print("Video results                             minutes  face    tilt  turn swipe")
   for name, minutes, face, *counts in rows:
-    print(f"  {name[:40]:42}{minutes:5.1f}   {face:4.0%}  " + "".join(f"{c:6}" for c in counts))
+    print(f"  {name[:40]:42}{minutes:5.2f}   {face:4.0%}  " + "".join(f"{c:6}" for c in counts))
   visible, total = sum(r[1] * r[2] for r in rows), sum(r[1] for r in rows)
   for i, (name, minutes) in enumerate((("tilt", visible), ("turn", visible), ("swipe", total))):
+    if not minutes: continue
     count = sum(r[3 + i] for r in rows)
-    print(f"  {name}: {count} in {minutes:.0f} min{' with a face' if i < 2 else ''}, {count / minutes * 60:.0f} an hour")
+    print(f"  {name}: {count} in {minutes:.2f} min{' with a face' if i < 2 else ''}, {count / minutes * 60:.0f} an hour")
   for path in sorted((ROOT / "testdata").glob("*trial*.jsonl")):
     print(f"Real person, {path.stem}")
-    for cue, fired in trial(path):
+    for cue, fired in trial(path, tilt):
       print(f"  asked {cue:12} fired {', '.join(fired) or '-'}")

@@ -3,30 +3,29 @@
 The simulated clips show whether the tracker can follow a clean movement in bad light. They are made to fit the
 detectors, so they say nothing about how real people move. The videos show accidents. Neither can choose a winner.
 
-Usage: omakinesis python test/evidence/measure.py   (needs testdata/, see testdata/SOURCES.txt)
+Usage: omakinesis python test/evidence/measure.py [angles|tilts|swipes|videos] [dark]
 """
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 import json
 from multiprocessing import get_context
-import os
+import math
 from pathlib import Path
 import random
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-out = os.dup(1)
-os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
 import cv2
 import numpy as np
 from omakinesis.track import Measure
 
 DATA, RESULT = ROOT / "testdata", ROOT / "testdata/measured"
-RESULT.mkdir(exist_ok=True)
+
 
 
 def save(name, rows, **info):
+  RESULT.mkdir(parents=True, exist_ok=True, mode=0o700)
   with (RESULT / f"{name}.jsonl").open("w") as f:
     f.write(json.dumps({"info": info}) + "\n")
     f.writelines(json.dumps(asdict(r)) + "\n" for r in rows)
@@ -34,15 +33,27 @@ def save(name, rows, **info):
 
 def video(path, limit=900, rate=15):
   cv2.setNumThreads(1)
-  cap, m, rows = cv2.VideoCapture(str(path)), Measure(), []
-  fps, i, due = cap.get(cv2.CAP_PROP_FPS), 0, 0.0
-  while i / fps < limit and cap.grab():
-    t = i / fps
-    i += 1
-    if t >= due:
-      due = t + 1 / rate - 1e-6
-      rows.append(m.sample(cap.retrieve()[1], t))
-  m.close()
+  cap, rows = cv2.VideoCapture(str(path)), []
+  try:
+    fps, i, due = cap.get(cv2.CAP_PROP_FPS), 0, 0.0
+    if not (0 < fps < math.inf):
+      raise ValueError(f"Cannot read video timing: {path}")
+    m = Measure()
+    try:
+      while i / fps < limit and cap.grab():
+        t = i / fps
+        i += 1
+        if t >= due:
+          due = t + 1 / rate - 1e-6
+          ok, frame = cap.retrieve()
+          if ok:
+            rows.append(m.sample(frame, t))
+    finally:
+      m.close()
+  finally:
+    cap.release()
+  if not rows:
+    raise ValueError(f"No readable frames in {path}")
   save(f"video-{path.stem}", rows, kind="video", seconds=i / fps)
   print(f"video {path.stem[:44]:46}{i / fps:5.0f}s face {sum(r.roll is not None for r in rows) / len(rows):4.0%} hand {sum(r.hand_x is not None for r in rows) / len(rows):4.0%}", flush=True)
 
@@ -56,11 +67,16 @@ class Scene:
   """A portrait placed like a laptop webcam sees a person, turned about the neck by an exact angle."""
 
   def __init__(self, path, rng):
-    im, m = cv2.imread(str(path)), Measure(hand=False)
+    im = cv2.imread(str(path))
+    if im is None:
+      raise ValueError(f"Cannot read portrait: {path}")
+    m = Measure(hand=False)
     import mediapipe as mp
     r = m.face.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(im, cv2.COLOR_BGR2RGB)), 0)
-    p = np.array([(q.x * im.shape[1], q.y * im.shape[0]) for q in r.face_landmarks[0]])
     m.close()
+    if not r.face_landmarks:
+      raise ValueError(f"No face detected in {path}")
+    p = np.array([(q.x * im.shape[1], q.y * im.shape[0]) for q in r.face_landmarks[0]])
     self.im, self.mid, self.size, self.rng = im, p.mean(0), np.ptp(p[:, 0]), rng
 
   def frame(self, roll, dx=0.0, dy=0.0, face=130, light=1.0, blur=None, hand=None):
@@ -105,6 +121,8 @@ def simulated(path, light, fps, seed):
 def load_hand():
   """The photo has a solid white background: make everything white that touches the border transparent."""
   hand = cv2.imread(str(DATA / "hands/Right-Hand-Palm.png"), cv2.IMREAD_UNCHANGED)
+  if hand is None or hand.ndim != 3 or hand.shape[2] != 4:
+    raise ValueError("Supply testdata/hands/Right-Hand-Palm.png as RGBA.")
   white = cv2.copyMakeBorder((hand[..., :3].min(2) > 235).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=1)
   cv2.floodFill(white, None, (0, 0), 2)
   solid = ((white[1:-1, 1:-1] != 2) * 255).astype(np.uint8)
@@ -162,8 +180,7 @@ def swipe_clip(path, cutout, light, fps, n, label):
 
 
 if __name__ == "__main__":
-  jobs, pool = [], ProcessPoolExecutor(5, mp_context=get_context("spawn"))
-  faces = sorted((DATA / "faces").iterdir())
+  faces = sorted(f for f in (DATA / "faces").glob("*") if f.is_file())
   # "room" is as dark as the fast exposure made a real evening room, "dim" is half of that.
   bright, dark = [("bright-30", 1.0, 30), ("bright-10", 1.0, 10)], [("room-30", .1, 30), ("dim-30", .05, 30)]
   LIGHTS = {"tilts": [*bright, ("bright-5", 1.0, 5), *dark], "swipes": [*bright, *dark]}
@@ -171,6 +188,13 @@ if __name__ == "__main__":
     sys.argv.remove("dark")
     LIGHTS = {"tilts": dark, "swipes": dark}
   which = sys.argv[1:] or ["angles", "tilts", "swipes", "videos"]
+  if set(which) - {"angles", "tilts", "swipes", "videos"}:
+    sys.exit("Expected angles, tilts, swipes or videos.")
+  if not faces and set(which) & {"angles", "tilts", "swipes"}:
+    sys.exit(f"No test portraits in {DATA / 'faces'}.")
+  videos = sorted(f for f in (DATA / "video").glob("*") if f.is_file())
+  if "videos" in which and not videos:
+    sys.exit(f"No test videos in {DATA / 'video'}.")
   if "angles" in which:
     for label, light in (("bright", 1.0), ("very dim", .05)):
       errors, lost = [], 0
@@ -185,19 +209,23 @@ if __name__ == "__main__":
         m.close()
         lost += sum(v is None for v in got.values())
         errors += [abs(v - got[0] - a) for a, v in got.items() if v is not None and got[0] is not None]
+      if not errors:
+        sys.exit(f"No usable angle measurements in {label} light.")
       print(f"angles {label:9} faces={len(faces)} usual error {np.median(errors):.1f} worst {max(errors):.1f} degrees, lost {lost}", flush=True)
-  if "tilts" in which:
-    for label, light, fps in LIGHTS["tilts"]:
-      for n, path in enumerate(faces):
-        jobs.append(pool.submit(tilt_clip, path, light, fps, n, label))
-  if "swipes" in which:
-    cutout = load_hand()
-    for label, light, fps in LIGHTS["swipes"]:
-      for n, path in enumerate(faces[:4]):
-        jobs.append(pool.submit(swipe_clip, path, cutout, light, fps, n, label))
-  if "videos" in which:
-    for path in sorted((DATA / "video").iterdir()):
-      jobs.append(pool.submit(video, path))
-  for job in jobs:
-    job.result()
-  pool.shutdown()
+  # Limit concurrent model processes on laptops with fewer cores.
+  with ProcessPoolExecutor(2, mp_context=get_context("spawn")) as pool:
+    jobs = []
+    if "tilts" in which:
+      for label, light, fps in LIGHTS["tilts"]:
+        for n, path in enumerate(faces):
+          jobs.append(pool.submit(tilt_clip, path, light, fps, n, label))
+    if "swipes" in which:
+      cutout = load_hand()
+      for label, light, fps in LIGHTS["swipes"]:
+        for n, path in enumerate(faces[:4]):
+          jobs.append(pool.submit(swipe_clip, path, cutout, light, fps, n, label))
+    if "videos" in which:
+      for path in videos:
+        jobs.append(pool.submit(video, path))
+    for job in jobs:
+      job.result()

@@ -8,10 +8,13 @@ sys.path.insert(0, str(ROOT))
 from omakinesis.decide import Grab, Sample
 
 total = {"signing": [0, 0, 0.0], "talking": [0, 0, 0.0]}
-for path in sorted((ROOT / "testdata/measured").glob("video-*.jsonl")):
+paths = sorted((ROOT / "testdata/measured").glob("video-*.jsonl"))
+if not paths:
+  sys.exit("No measured videos in testdata/measured.")
+for path in paths:
   first, *rows = map(json.loads, path.read_text().splitlines())
   info = first["info"]
-  if "reach" not in rows[0]:
+  if not rows or "reach" not in rows[0]:
     continue
   grab, armed, grabs, was, at = Grab(), 0, 0, False, []
   for row in rows:
@@ -24,7 +27,7 @@ for path in sorted((ROOT / "testdata/measured").glob("video-*.jsonl")):
   kind = total["signing" if "ASL" in path.stem or "Deaf" in path.stem else "talking"]
   for i, x in enumerate((armed, grabs, info["seconds"] / 60)):
     kind[i] += x
-  print(f"{path.stem[6:50]:46}{info['seconds'] / 60:5.1f} min  palm held {armed:3}  grabs {grabs:3}  at {at}")
+  print(f"{path.stem[6:50]:46}{info['seconds'] / 60:5.2f} min  palm held {armed:3}  grabs {grabs:3}  at {at}")
 for name, (armed, grabs, minutes) in total.items():
   if minutes:
-    print(f"{name}: {minutes:.0f} min, palm held {armed}, grabs {grabs} ({grabs / minutes * 60:.0f} per hour)")
+    print(f"{name}: {minutes:.2f} min, palm held {armed}, grabs {grabs} ({grabs / minutes * 60:.0f} per hour)")

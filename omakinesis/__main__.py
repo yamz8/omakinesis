@@ -1,8 +1,12 @@
 """omakinesis: switch workspaces with a head tilt, or practice the movements in a window."""
 
 import argparse
+from contextlib import closing, contextmanager, nullcontext
+import os
+import subprocess
 from dataclasses import asdict
 import json
+import math
 from pathlib import Path
 import random
 import signal
@@ -12,6 +16,9 @@ import time
 
 from .decide import PalmSwipe, Sample, Tilt, Turn
 from .track import RUNS
+from . import live
+from .guard import Paused, Unseen, protected_camera
+
 BLACK = "The picture is black. Open the lid or turn on a light."
 KINDS = {"tilt": "Head tilt", "turn": "Head turn", "swipe": "Palm swipe"}
 HOW = {
@@ -24,9 +31,10 @@ HOW = {
 class Session:
   """Feeds the detectors, records measurements only, and drives the screen."""
 
-  def __init__(self, source, screen, log=None):
+  def __init__(self, source, screen, log=None, options=None):
+    self.options = options or live.DEFAULTS
     self.source, self.screen, self.log = iter(source), screen, log
-    self.detectors = {"tilt": Tilt(), "turn": Turn(), "swipe": PalmSwipe()}
+    self.detectors = {"tilt": Tilt(angle=self.options["angle"], hold=self.options["hold"]), "turn": Turn(), "swipe": PalmSwipe()}
     self.last = Sample(t=0.0)
 
   def step(self, **view):
@@ -75,10 +83,10 @@ class Session:
     else:
       raise RuntimeError("I could not get a steady look at your face. Please try again.")
     roll, yaw = statistics.median(rolls), statistics.median(yaws)
-    self.detectors = {"tilt": Tilt(), "turn": Turn(), "swipe": PalmSwipe()}
+    self.detectors = {"tilt": Tilt(angle=self.options["angle"], hold=self.options["hold"]), "turn": Turn(), "swipe": PalmSwipe()}
     for kind in ("tilt", "turn"):
       self.detectors[kind].center(roll, yaw)
-    self.note(neutral=roll, neutral_yaw=yaw)
+    self.note(neutral=roll, neutral_yaw=yaw, angle=self.options["angle"], hold=self.options["hold"])
 
 
 def ready(session, kind, patience, **view):
@@ -90,9 +98,9 @@ def ready(session, kind, patience, **view):
   return d.centered
 
 
-def ask(session, kind, side, window, **view):
+def ask(session, kind, side, window, scored=True, **view):
   start = session.last.t
-  session.note(cue=f"{kind}-{side}", t=start)
+  session.note(cue=f"{kind}-{side}", t=start, window=window, scored=scored)
   hit = lambda events: any(e.startswith(kind) for e in events)
   every = session.run(window, until=hit, kind=kind, side=side, line=HOW[kind][1].format(side), **view)
   seen = [(t - start, e) for t, e in every if e.startswith(kind)]
@@ -113,7 +121,7 @@ def method(session, kind, count, rng):
   for side in ("left", "right"):
     if not ready(session, kind, 15, title=title, footer="Try it once, this one is not counted"):
       continue
-    outcome, *_ = ask(session, kind, side, 15, title=title, footer="Try it once, take your time")
+    outcome, *_ = ask(session, kind, side, 15, scored=False, title=title, footer="Try it once, take your time")
     line, mark = SAY[outcome]
     session.run(0.9, kind=kind, title=title, line=line, mark=mark)
   sides = [("left", "right")[i % 2] for i in range(count)]
@@ -139,7 +147,7 @@ def guided(session, count=6, natural=60, rng=None):
   order = rng.sample(list(KINDS), len(KINDS))  # so that practice and tiredness don't always help the same one
   result = {kind: method(session, kind, count, rng) for kind in order}
   result["order"] = order
-  session.note(natural=True, t=session.last.t)
+  session.note(natural=True, t=session.last.t, seconds=natural)
   seen = session.run(natural, title="Last part: no movements to make", line="Read, look around, scratch your head",
                      footer="{left} seconds left")
   result["accidents"] = {kind: sum(e.startswith(kind) for _, e in seen) for kind in KINDS}
@@ -170,49 +178,96 @@ def main():
   watch.add_argument("kind", choices=KINDS)
   watch.add_argument("--seconds", type=float, default=600)
   run = sub.add_parser("run", help="What `on` and `learn` start in the background")
-  run.add_argument("--learn", action="store_true", help="The guided practice, on practice windows")
-  run.add_argument("--stay", action="store_true", help="Leave camera control on after the practice")
+  modes = run.add_mutually_exclusive_group()
+  modes.add_argument("--learn", action="store_true", help="The guided practice, on practice windows")
+  modes.add_argument("--preview", action="store_true", help="Show intended actions without changing the desktop")
+  run.add_argument("--calibrate", action="store_true", help="Suggest personal settings during practice")
   run.add_argument("--save", action="store_true", help="Write the measurements of the practice down in ~/.local/state/omakinesis, as numbers")
-  sub.add_parser("clean", help="What runs after it ends")
+  clean = sub.add_parser("clean", help="What runs after it ends")
+  clean.add_argument("mode", nargs="?", default="live")
+  sub.add_parser("apply-calibration")
   sub.add_parser("check", help="Show what the camera gives the tracking")
   args = parser.parse_args()
+  if args.verb == "test" and (args.count <= 0 or args.natural < 0):
+    parser.error("Use a positive count and a nonnegative duration.")
+  if args.verb == "watch" and not (math.isfinite(args.seconds) and args.seconds > 0):
+    parser.error("Use a positive, finite duration.")
+  if args.verb == "run" and (args.calibrate or args.save) and not args.learn:
+    parser.error("Saving and calibration require a lesson.")
 
   # Closing the terminal must still put the camera's settings back.
   for name in (signal.SIGTERM, signal.SIGHUP):
     signal.signal(name, signal.default_int_handler)
-  if args.verb == "run" and args.learn:
-    from . import live
-    from .learn import Practice, listen
+  if args.verb == "clean":
+    return live.clean(args.mode)
+  if args.verb == "apply-calibration":
+    from .calibration import apply
+    return apply()
 
-    def practice(options, desktop, state):
-      p = Practice(options, desktop, state, save=args.save)
-      listen(p)
-      return p
-    return live.run(practice, args.stay)
-  if args.verb in ("run", "clean"):
-    from . import live
-    return getattr(live, args.verb)()
+  mode = args.verb
+  if mode == "run":
+    mode = "learn" if args.learn else "preview" if args.preview else "live"
+  state, desktop = live.State(), live.Hyprland()
+  try:
+    state.show(phase="starting", mode=mode, camera="", fps=0, face=False, handSeen=False)
+    # The shell might not have been able to watch a previously absent file.
+    subprocess.run(["omarchy-shell", "-q", live.PLUGIN, "refresh"], timeout=2)
+    for _ in range(10):
+      if desktop.shown():
+        break
+      time.sleep(.1)
+    else:
+      raise Unseen("Enable the Omakinesis widget in the bar first.")
+    if mode == "learn":
+      from .learn import Practice, listen
+      def practice(options, desktop, state):
+        p = Practice(options, desktop, state, save=args.save, calibrate=args.calibrate)
+        listen(p)
+        return p
+      return live.run(practice, state=state)
+    if mode in ("live", "preview"):
+      return live.run(preview=args.preview, state=state)
 
-  from .live import settings
-  from .track import Camera
-  if args.verb == "check":
-    from . import check
-    try:
-      return check.run(settings()["camera"])
-    except KeyboardInterrupt:
-      return 0
-    except RuntimeError as error:
-      print(f"\n  {error}", file=sys.stderr)
-      return 1
+    @contextmanager
+    def camera_for_test(wanted):
+      with protected_camera(desktop, wanted) as camera:
+        state.show(phase="watching", camera=camera.name, fps=round(camera.rate, 1))
+        yield camera
+
+    options = live.settings()
+    if mode == "check":
+      from . import check
+      return check.run(options["camera"], camera_for_test, state)
+    return exercise(args, options, camera_for_test, state)
+  except KeyboardInterrupt:
+    return 0
+  except (RuntimeError, OSError, subprocess.TimeoutExpired, Unseen, Paused) as error:
+    print(error, file=sys.stderr)
+    if args.verb == "run":
+      subprocess.run(["omarchy-notification-send", "Camera control stopped", str(error)])
+    return 1
+  finally:
+    state.show(phase="off", mode="off", side="", hand="", box=None, way="")
+
+
+def exercise(args, options, camera_for_test, state):
   from .window import Closed, Window
-  RUNS.mkdir(parents=True, exist_ok=True)
-  RUNS.chmod(0o700)
+  if args.verb == "test":
+    RUNS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    RUNS.chmod(0o700)
   # Only the test is recorded. Where someone looks all day is nobody's business, so free practice leaves nothing.
   path = RUNS / f"test-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
   try:
-    with Camera(settings()["camera"]) as camera, (path if args.verb == "test" else Path("/dev/null")).open("w") as log:
-      window = Window(camera.measure)
-      session = Session(camera.samples(), window.paint, log)
+    with (
+      camera_for_test(options["camera"]) as camera,
+      closing(Window(camera.measure)) as window,
+      (open(path, "x", opener=lambda p, f: os.open(p, f, 0o600)) if args.verb == "test" else nullcontext()) as log,
+    ):
+      def samples():
+        for sample in camera.samples():
+          state.show(face=sample.roll is not None, handSeen=sample.hand_x is not None)
+          yield sample
+      session = Session(samples(), window.paint, log, options)
       if args.verb == "test":
         result = guided(session, args.count, args.natural)
         best = "   ".join(f"{KINDS[k]} {result[k]['right']}/{result[k]['tries']}" for k in KINDS)
@@ -227,7 +282,6 @@ def main():
               said, clear = f"Would switch {event.partition('-')[2]}", session.last.t + 1.5
           if session.last.t > clear:
             said = HOW[args.kind][0]
-      window.close()
   except (KeyboardInterrupt, Closed):
     print("\n  Stopped. The camera is off.")
   except RuntimeError as error:

@@ -1,5 +1,7 @@
 """Switch workspaces with a head tilt and carry windows by hand. Runs in the background from `omakinesis on` until `off`."""
 
+from dataclasses import replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -13,11 +15,12 @@ import traceback
 from . import cameras
 from .carry import Carry
 from .decide import Grab, Point, Sample, Stretch, Tilt
-from .track import SLOW, Camera, read_json, restore_controls, runtime_folder, write_json
+from .guard import Paused, Unseen, protected_camera
+from .track import SLOW, read_json, restore_controls, runtime_folder, write_json
 
-DEFAULTS = {"tilt": True, "grab": False, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
+DEFAULTS = {"tilt": True, "grab": False, "throw": False, "stretch": False, "fullscreen": False, "hand_scale": 1.0, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
 PLUGIN = "yamz8.omakinesis"
-LIMITS = {"angle": (8, 40), "hold": (0.3, 3)}
+LIMITS = {"hand_scale": (0.5, 2.0), "angle": (8, 40), "hold": (0.3, 3)}
 
 
 def settings_path() -> Path:
@@ -35,7 +38,7 @@ def settings() -> dict:
   for name, (low, high) in LIMITS.items():
     if type(values[name]) not in (int, float) or not low <= values[name] <= high:
       raise RuntimeError(f"{name} in {path} must be a number from {low} to {high}.")
-  for name in ("tilt", "grab", "reverse"):
+  for name in ("tilt", "grab", "throw", "stretch", "fullscreen", "reverse"):
     if type(values[name]) is not bool:
       raise RuntimeError(f"{name} in {path} must be true or false.")
   if type(values["camera"]) is not str or not values["camera"]:
@@ -43,10 +46,6 @@ def settings() -> dict:
   if not values["tilt"] and not values["grab"]:
     raise RuntimeError("Head tilt and grab are both switched off.")
   return values
-
-
-class Unseen(Exception):
-  """The camera must not be on when nothing in the bar shows it."""
 
 
 class State:
@@ -77,29 +76,19 @@ class Hyprland:
   def locked(self) -> bool:
     return bool(json.loads(self.ask("j/locked"))["locked"])
 
-  listed_at = None
-
   def shown(self) -> bool:
-    """Whether the plugin with the mark is still there and enabled. Only asks when Omarchy's settings have changed."""
-    if not Path(__file__).exists():
-      return False
-    path = settings_path().parent / "shell.json"
-    changed = path.stat().st_mtime_ns if path.exists() else 0
-    if changed == self.listed_at:
-      return True
+    """Ask the actual widget. An enabled plugin need not have a visible bar."""
     try:
-      listed = json.loads(subprocess.run(["omarchy-plugin-list", "--json"], capture_output=True, text=True, timeout=3).stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-      return True  # the shell is starting again: it is asked at the next look
-    if listed:
-      self.listed_at = changed
-    return not listed or any(p["id"] == PLUGIN and p["enabled"] for p in listed)
+      reply = subprocess.run(["omarchy-shell", PLUGIN, "visible"], capture_output=True, text=True, timeout=1)
+      return reply.returncode == 0 and reply.stdout.strip() == "yes"
+    except (OSError, subprocess.TimeoutExpired):
+      return False
 
   def tell(self, title, text):
     subprocess.run(["omarchy-notification-send", title, text])
 
   def switch(self, step):
-    self.ask(f'dispatch hl.dsp.focus({{ workspace = "r{step}" }})')
+    return self.ask(f'dispatch hl.dsp.focus({{ workspace = "r{step}" }})') == "ok"
 
 
 class Live:
@@ -111,13 +100,23 @@ class Live:
   TRIES = 5       # times that a camera which is there may fail, one after the other
   SECOND = 0.2    # seconds between looks for a second hand while a palm is up
 
-  def __init__(self, options, desktop, state, camera=Camera, clock=time.monotonic, sleep=time.sleep, carry=Carry, plugged=cameras.plugged):
+  def __init__(self, options, desktop, state, camera=None, clock=time.monotonic, sleep=time.sleep, carry=Carry, plugged=cameras.plugged, preview=False):
     self.options, self.desktop, self.state = options, desktop, state
-    self.camera, self.clock, self.sleep = camera, clock, sleep
+    self.camera, self.clock, self.sleep = camera or partial(protected_camera, desktop), clock, sleep
+    self.supervised = camera is None
+    self.preview = preview
+    if preview:
+      from .carry import PreviewCarry
+      carry = PreviewCarry
+    self.scale = options["hand_scale"]
+    self.last_face = self.last_hand = self.last_frame = -10.
+    self.second_grab = False
     self.plugged, self.lens_key, self.worked, self.gone, self.tries = plugged, "", False, False, 0
     self.faced = -1.0
     self.tilt = None
     self.grab, self.carry = (Grab(), carry(desktop)) if options["grab"] else (None, None)
+    if self.carry:
+      self.carry.fullscreen = options["fullscreen"]
     self.stretch, self.pointing, self.pointed = Stretch(), Point(), -1.0
     self.looked = self.paired = self.opened = -1.0
     self.still = []
@@ -127,7 +126,21 @@ class Live:
 
   def did(self, what):
     """Said once for everything that a movement did."""
-    print(what, flush=True)
+    self.state.show(action=what, actionId=self.state.now.get("actionId", 0) + 1)
+    print(("Preview: " if self.preview else "") + what, flush=True)
+
+  def switch(self, step):
+    return self.preview or self.desktop.switch(step) is not False
+
+  def cancel(self):
+    """Abandon a gesture without choosing a tile or changing workspace."""
+    if self.grab:
+      self.grab.reset()
+      self.stretch.reset()
+      self.carry.cancel()
+      self.carry.forget()
+      self.second_grab = False
+      self.state.show(hand="", palm=0, box=None, way="")
 
   def skip(self) -> bool:
     """A still head needs 10 pictures a second, a moving one or a hand all of them, and an empty chair 3."""
@@ -167,6 +180,10 @@ class Live:
   def hands(self, s) -> int:
     """How many hands to look for in the next picture. A second one matters only next to an open one, and looking
     for it when it isn't there would make a grab slow."""
+    if not self.options["stretch"]:
+      return 1
+    if self.second_grab:
+      return 2
     if s.reach and s.reach > Stretch.OPENED:
       self.opened = s.t
     if self.grab.holding or not (self.grab.interested or self.stretch.interested or s.t - self.opened < 0.5):
@@ -184,16 +201,17 @@ class Live:
       self.stretch.reset()
       return False
     event = self.stretch.feed(s)
-    if event == "one":
+    if event in ("one", "other"):
       # Only one of them closed: that is a grab, next to a hand that is just there.
-      self.grab.ready(s)
+      self.second_grab = event == "other"
+      self.grab.ready(self.selected_hand(s))
       return False
     if event == "hold":
       if self.desktop.locked() or not self.carry.hold():
         self.stretch.reset()
       else:
         self.did("hold")
-    if self.carry.sides and (not self.carry.pull(self.stretch.pull) or event == "release"):
+    if self.carry.sides and (not self.carry.pull(self.stretch.pull * self.scale) or event == "release"):
       self.let_go_of_sides()
     busy = self.stretch.interested
     if self.stretch.armed and s.other and min(s.reach or 0, s.other[4]) > Stretch.OPENED:
@@ -208,7 +226,8 @@ class Live:
 
   def point(self, t, who, x, y, size):
     self.pointed = t
-    self.carry.point(*self.pointing.feed(t, who, x, y, size))
+    dx, dy = self.pointing.feed(t, who, x, y, size)
+    self.carry.point(dx * self.scale, dy * self.scale)
 
   def let_go_of_sides(self):
     self.stretch.reset()
@@ -217,15 +236,31 @@ class Live:
       self.stretched += became != "the same"
       self.did(became)
 
+  def selected_hand(self, s):
+    """The second fist may be the one carrying, even as tracker order changes."""
+    if not self.second_grab or not s.other:
+      return s
+    x, y, size, palm, reach = s.other
+    if self.grab.interested and not self.grab.nearer(x, y, s):
+      return s
+    return replace(s, hand_x=x, hand_y=y, hand_size=size, palm=palm, reach=reach, pose="")
+
   def hand(self, s):
     """An open palm, a closed hand that carries the active window, and an open hand that lets go or throws it."""
     if s.other:
       self.paired = s.t
-    if self.both(s):
+    if self.options["stretch"] and not self.second_grab and self.both(s):
       return
-    if self.carry.held:
+    s = self.selected_hand(s)
+    if self.carry.held and self.options["throw"]:
       self.grab.over = self.carry.over()
     event = self.grab.feed(s)
+    if not self.grab.interested:
+      self.second_grab = False
+    if event and event.startswith("throw"):
+      # Release commits the last preview only. A flick without an arrow drops.
+      if not self.options["throw"] or self.state.now.get("way") != event.partition("-")[2]:
+        event = "drop"
     # A hand that is closing shifts a little, and that must not change the window.
     if self.grab.armed and not self.grab.holding and s.hand_x is not None and (s.reach or 0) > self.grab.opened:
       self.point(s.t, "one", s.hand_x, s.hand_y or 0, s.hand_size)
@@ -236,16 +271,19 @@ class Live:
       self.did("grab")
     elif event and event.startswith("throw") and self.carry.held:
       self.state.show(hand="", box=None, way="")
-      self.carry.throw(event.partition("-")[2])
-      self.throws += 1
-      self.did(event.replace("-", " "))
+      if self.desktop.locked():
+        self.cancel()
+        return
+      if self.carry.throw(event.partition("-")[2]) is not False:
+        self.throws += 1
+        self.did(event.replace("-", " "))
     elif event == "drop":
       self.let_go()
-    elif self.carry.held and not self.carry.move(*self.grab.move):
+    elif self.carry.held and not self.carry.move(*(dx * self.scale for dx in self.grab.move)):
       self.let_go()  # the window was closed meanwhile
     hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
     # Around the window that would be taken, and then around the place where it would land.
-    way = self.carry.over() or self.carry.leads(self.grab.flying) if self.carry.held else ""
+    way = (self.carry.over() or self.carry.leads(self.grab.flying)) if self.carry.held and self.options["throw"] else ""
     box = self.carry.edge(way) if way else self.carry.place() if self.carry.held else None if not hand else self.carry.around() if s.t - self.paired < 1 else self.carry.target()
     self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, way=way, grabs=self.grabs)
 
@@ -255,8 +293,15 @@ class Live:
       self.did("drop")
 
   def feed(self, s):
-    if s.roll is not None or s.hand_x is not None:
-      self.seen = s.t
+    if self.grab and (self.grab.interested or self.stretch.interested):
+      if self.desktop.locked() or s.t - self.last_frame > 0.5:
+        self.cancel()
+        return
+    self.last_frame = s.t
+    if s.roll is not None:
+      self.last_face = self.seen = s.t
+    if s.hand_x is not None:
+      self.last_hand = self.seen = s.t
     if self.grab:
       self.hand(s)
       if self.grab.engaged or self.stretch.armed or self.stretch.holding:
@@ -274,14 +319,19 @@ class Live:
     if event:
       side = event.partition("-")[2]
       # The lock screen may have come up since the last look.
-      if not self.desktop.locked():
-        self.desktop.switch("+1" if (side == "right") != self.options["reverse"] else "-1")
+      step = "+1" if (side == "right") != self.options["reverse"] else "-1"
+      if not self.desktop.locked() and self.switch(step):
         self.switches += 1
+        if self.preview:
+          side = "right" if step == "+1" else "left"
         self.did(f"tilt {side}")
         self.state.show(side=side, progress=1, switches=self.switches)
       return
     if self.tilt.side:
-      self.state.show(phase="watching", side=self.tilt.side, progress=round(self.tilt.progress, 2))
+      side = self.tilt.side
+      if self.preview and self.options["reverse"]:
+        side = "left" if side == "right" else "right"
+      self.state.show(phase="watching", side=side, progress=min(0.99, round(self.tilt.progress, 2)))
       return
     if unfinished:
       self.cancelled += 1
@@ -290,15 +340,15 @@ class Live:
   def watch(self):
     """One stretch with the camera on. Returns when the screen locks or the camera has to be opened again."""
     self.tilt, self.still, self.seen = None, [], self.clock()
-    self.state.show(phase="starting", side="", progress=0)
+    self.last_face = self.last_hand = self.last_frame = -10.
+    self.state.show(phase="starting", side="", progress=0, face=False, handSeen=False, fps=0)
     try:
+      self.look_around()
       self.look()
+    except Paused:
+      pass
     finally:
-      if self.grab:
-        self.let_go()
-        self.grab.reset()
-        self.let_go_of_sides()
-        self.state.show(hand="", palm=0, box=None, way="")
+      self.cancel()
 
   def aim(self, camera, s):
     """What to look for in the next picture."""
@@ -329,6 +379,15 @@ class Live:
       slow = 0
       for s in camera.samples(self.skip):
         self.worked = True
+        if self.clock() - checked >= self.CHECK and self.desktop.locked():
+          return
+        # The first frame after deliberate idle sampling can blur. Give the
+        # tracker one prompt retry before treating it as a lost face. Never
+        # extend an active hold or credit the idle interval toward one.
+        if (self.tilt and self.tilt.centered and getattr(camera, "resting", False)
+            and s.roll is None and s.hand_x is None and self.tilt.gap < s.t - self.last_face <= 1.4):
+          camera.resting = False
+          continue
         self.feed(s)
         self.aim(camera, s)
         now = self.clock()
@@ -336,6 +395,8 @@ class Live:
           continue
         # The room got dark and the webcam slowed down: opening it again picks the fast settings.
         slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not getattr(camera, "by_hand", camera.dim) else 0
+        self.state.show(fps=round((camera.pictures - pictures) / (now - checked), 1),
+                        face=now - self.last_face < 1.5, handSeen=now - self.last_hand < 1.5)
         checked, pictures = now, camera.pictures
         if now - opened > self.STEADY:
           self.tries = 0
@@ -346,8 +407,9 @@ class Live:
           checks -= 1
           if self.better(key):
             return
-        self.look_around()
-        if self.desktop.locked() or (slow >= 5 and now - opened > self.RETRY):
+        if not self.supervised:
+          self.look_around()
+        if slow >= 5 and now - opened > self.RETRY:
           return
 
   def leaving(self) -> bool:
@@ -374,7 +436,7 @@ class Live:
     elif not self.gone:
       self.gone = True
       self.desktop.tell("Camera control", "The camera is gone. It goes on when it is plugged in again.")
-    self.state.show(phase="lost", side="", progress=0)
+    self.state.show(phase="lost", side="", progress=0, fps=0, face=False, handSeen=False)
     there = self.plugged()
     # It looks again now and then in any case: a camera can be listed a moment before it can be used.
     for _ in range(10 if waiting else 1):
@@ -385,12 +447,13 @@ class Live:
 
   def run(self):
     began = self.clock()
-    self.let_go()  # left behind when an earlier run was killed
+    if self.carry and self.carry.held:
+      self.cancel()  # left behind when an earlier run was killed
     self.state.show(phase="starting", side="", progress=0, switches=0, cancelled=0, grabs=0, hand="", palm=0, box=None, way="")
     try:
       while True:
         if self.desktop.locked():
-          self.state.show(phase="paused", side="", progress=0)
+          self.state.show(phase="paused", side="", progress=0, fps=0, face=False, handSeen=False)
           self.look_around()
           self.sleep(self.CHECK)
         else:
@@ -406,9 +469,9 @@ class Live:
       print(f"ran {minutes:.0f} min, {self.switches} switches, {self.cancelled} tilts not held to the end, {self.grabs} windows carried, {self.throws} thrown, {self.stretched} stretched", flush=True)
 
 
-def run(practice=None, stay=True) -> int:
-  """The background program: the guided practice when it is asked for, and then what always runs."""
-  state = State()
+def run(practice=None, preview=False, state=None) -> int:
+  """Run only the selected mode. Practice never hands control to live mode."""
+  state = state or State()
   # Sent by the buttons of the practice, which can be a moment late.
   for name in (signal.SIGUSR1, signal.SIGUSR2):
     signal.signal(name, signal.SIG_IGN)
@@ -416,8 +479,8 @@ def run(practice=None, stay=True) -> int:
     options = settings()
     if practice:
       practice(dict(options), Hyprland(), state).run()
-    if stay:
-      Live(options, Hyprland(), state).run()
+    else:
+      Live(options, Hyprland(), state, preview=preview).run()
   except KeyboardInterrupt:
     return 0
   except Exception as error:
@@ -438,18 +501,30 @@ def end_practice():
   """Its windows close, and the person is back where they were."""
   path = runtime_folder() / "learn.json"
   page = read_json(path) or {}
+  (runtime_folder() / "hands.json").unlink(missing_ok=True)
   if page.get("on"):
     write_json(path, dict(on=False))
-    Hyprland().ask(f'dispatch hl.dsp.focus({{ workspace = "{page["home"]}" }})')
+    home, base = page.get("home"), page.get("base")
+    desktop = Hyprland()
+    if type(home) is int and home > 0 and type(base) is int and not desktop.locked():
+      if json.loads(desktop.ask("j/activeworkspace")).get("id") in range(base - 1, base + 2):
+        desktop.ask(f'dispatch hl.dsp.focus({{ workspace = "{home}" }})')
 
 
-def clean() -> int:
+def clean(mode="live") -> int:
   """After the background program ended in any way, even killed: the camera as it was, and the bar says off."""
-  for step in (restore_controls, lambda: Carry(Hyprland()).drop(), end_practice):
+  steps = [restore_controls]
+  if mode == "live":
+    steps.append(lambda: Carry(Hyprland()).cancel())
+  if mode in ("learn", "live"):
+    steps.append(end_practice)
+  failed = False
+  for step in steps:
     try:
       step()
     except Exception as error:
-      print(repr(error), flush=True)
-  State().show(phase="off", side="", progress=0, hand="", palm=0, box=None, way="")
-  return 0
+      failed = True
+      print(f"Cleanup failed: {error}", flush=True)
+  State().show(phase="off", mode="off", side="", progress=0, hand="", palm=0, box=None, way="")
+  return int(failed)
 

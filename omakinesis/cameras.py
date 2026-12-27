@@ -32,7 +32,7 @@ class Found:
 
 
 def ask(device, *what) -> str:
-  return subprocess.run(["v4l2-ctl", "-d", device, *what], capture_output=True, text=True).stdout
+  return subprocess.run(["v4l2-ctl", "-d", device, *what], capture_output=True, text=True, timeout=2).stdout
 
 
 def formats(device) -> frozenset:
@@ -121,5 +121,13 @@ def controls(device) -> dict[str, dict]:
 
 def set_controls(device, values) -> None:
   # One at a time: the exposure time and gain are refused while the exposure is automatic.
+  errors = []
   for name, value in values.items():
-    subprocess.run(["v4l2-ctl", "-d", device, "--set-ctrl", f"{name}={value}"], capture_output=True)
+    try:
+      reply = subprocess.run(["v4l2-ctl", "-d", device, "--set-ctrl", f"{name}={value}"], capture_output=True, text=True, timeout=1)
+      if reply.returncode:
+        errors.append(f"{name}: {reply.stderr or reply.stdout or 'rejected'}")
+    except (OSError, subprocess.TimeoutExpired) as error:
+      errors.append(f"{name}: {error}")
+  if errors:
+    raise RuntimeError(f"Camera settings failed for {device}: " + ", ".join(errors))

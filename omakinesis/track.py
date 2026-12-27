@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -55,12 +56,14 @@ RESTORE = ("exposure_time_absolute", "gain", "auto_exposure", "exposure_dynamic_
 
 def on_a_network(proc=Path("/proc/net")) -> bool:
   """Whether anything could be sent from here."""
-  def lines(name):
-    try:
-      return (proc / name).read_text().splitlines()
-    except OSError:
-      return []
-  return len(lines("route")) > 1 or any(line.split()[-1] != "lo" for line in lines("ipv6_route"))
+  try:
+    routes = (proc / "route").read_text().splitlines()
+    ipv6 = (proc / "ipv6_route").read_text().splitlines()
+  except OSError:
+    return True  # Cannot establish isolation.
+  # An empty namespace can have either no IPv4 lines or just a header.
+  return (any(line.split()[:1] != ["Iface"] for line in routes) or
+          any(line.split()[-1:] != ["lo"] for line in ipv6))
 
 
 class Measure:
@@ -156,11 +159,17 @@ def runtime_folder() -> Path:
   return folder
 
 
-def write_json(path, value) -> None:
+def write_json(path, value, *, indent=None) -> None:
   """Replaced in one step, so that being killed halfway never leaves half a file."""
-  new = path.with_name(path.name + ".new")
-  new.write_text(json.dumps(value))
-  new.replace(path)
+  with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as f:
+    new = Path(f.name)
+    try:
+      json.dump(value, f, indent=indent, allow_nan=False)
+      f.write("\n")
+      f.flush()
+      new.replace(path)
+    finally:
+      new.unlink(missing_ok=True)
 
 
 def read_json(path):
@@ -204,18 +213,29 @@ def restore_controls(found=None) -> None:
   waiting = list(runtime_folder().glob("*.controls.json"))
   if waiting and found is None:
     found = cameras.connected()
+  failures = []
   for saved in waiting:
     values = read_json(saved)
+    if not isinstance(values, dict) or not values:
+      saved.unlink(missing_ok=True)
+      continue
     for camera in found:
-      if values and camera.usable and saved == saved_controls(camera.key):
-        cameras.set_controls(camera.device, values)
+      if camera.usable and saved == saved_controls(camera.key):
+        try:
+          cameras.set_controls(camera.device, values)
+        except RuntimeError as error:
+          failures.append(str(error))
+        else:
+          saved.unlink(missing_ok=True)
         break
-    # An unplugged camera has gone back to its own settings by itself.
-    saved.unlink()
+    # A disconnected or busy camera keeps its record until the same device returns.
+  if failures:
+    raise RuntimeError("Could not restore camera controls. Will retry. " + " ".join(failures))
 
 
 class Camera:
-  def __init__(self, wanted="auto", face=True, hand=True):
+  def __init__(self, wanted="auto", face=True, hand=True, guard=lambda: None):
+    self.guard = guard
     # MediaPipe's native code logs to stderr whatever its log level, over whatever is on the screen.
     self.stderr = os.dup(2)
     self.cap, self.measure, self.device, self.dim = None, None, "", False
@@ -247,6 +267,7 @@ class Camera:
     self.size = (width, height)
     self.measure = Measure(face, hand)
     for _ in range(3):
+      self.guard()
       self.cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
       if not self.cap.isOpened():
         raise RuntimeError(f"Could not open the camera {self.name}. Another app may be using it.")
@@ -266,13 +287,14 @@ class Camera:
     """Read some pictures. Returns how many arrive in a second and how bright they are."""
     began, lights = time.monotonic(), []
     for _ in range(count):
+      self.guard()
       ok, frame = self.cap.read()
       if ok:
         lights.append(float(frame[::8, ::8].mean()))
     if not lights:
       raise RuntimeError("The camera is not sending pictures.")
     self._flicker = (max(lights) - min(lights)) / (sum(lights) / len(lights) + 1)
-    return count / (time.monotonic() - began), lights[-1]
+    return len(lights) / max(1e-6, time.monotonic() - began), lights[-1]
 
   def _set(self, **values):
     """Change the camera's controls, after writing down what they were."""
@@ -346,16 +368,17 @@ class Camera:
     misses = quick = dropped = 0
     since = changing = None
     last = time.monotonic()
+    guard = getattr(self, "guard", lambda: None)
     while True:
+      guard()
       began = time.monotonic()
       if not self.cap.grab():
         misses += 1
         if misses > 30 or began - last > 5:
           raise RuntimeError("The camera stopped sending pictures.")
         continue
-      now = last = time.monotonic()
+      now = time.monotonic()
       self.pictures += 1
-      misses = 0
       # Pictures that were already waiting are old. One is fine, but two in a row mean the measuring is slower
       # than the camera, and everything shown would lag further and further behind the hand.
       quick = quick + 1 if now - began < 0.002 else 0
@@ -366,8 +389,12 @@ class Camera:
       if skip():
         continue
       ok, frame = self.cap.retrieve()
-      if not ok:
+      if not ok or frame is None:
+        misses += 1
+        if misses > 30 or now - last >= 4:
+          raise RuntimeError("The camera stopped sending usable pictures.")
         continue
+      last, misses = now, 0
       if self.resting and not self.movement.since(frame, now):
         continue
       s = self.measure.sample(frame, now, self.dim, self.face, self.hand, self.hands)
@@ -383,6 +410,7 @@ class Camera:
         if since and now - since > 1:
           since = None
           self._automatic()
+      guard()
       yield s
 
   def close(self):

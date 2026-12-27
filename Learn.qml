@@ -44,7 +44,8 @@ Item {
     FloatingWindow {
       id: practice
       required property int index
-      title: "Omakinesis practice " + (index + 1)
+      // A window keeps its original identity when the next round is announced.
+      Component.onCompleted: title = (root.page.prefix || "") + Quickshell.processId + " " + (index + 1)
       color: Commons.Color.background
       implicitWidth: 480
       implicitHeight: 320
@@ -482,6 +483,16 @@ Item {
             }
           }
         }
+      }
+      Text {
+        textFormat: Text.PlainText
+        visible: text !== ""
+        width: card.width
+        wrapMode: Text.WordWrap
+        text: root.page.recommendation || ""
+        color: root.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
       }
       Button { text: "Done"; bordered: true; onClicked: root.next() }
     }

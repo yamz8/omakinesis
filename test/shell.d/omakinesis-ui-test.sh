@@ -1,0 +1,107 @@
+#!/bin/bash
+# Exercise the actual bar widget, state reader and privacy check offscreen.
+# Only the compositor-backed overlay and practice windows need stand-ins.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+if ! command -v quickshell >/dev/null || [[ ! -f ${OMARCHY_PATH:-}/shell/Ui/PluginBarApi.qml ]]; then
+  echo "skip - needs Quickshell and the Omarchy shell components"
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp" XDG_RUNTIME_DIR="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
+unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+mkdir -p "$tmp"/{config/omarchy,plugin,shell}
+ln -s "$OMARCHY_PATH/shell/Ui" "$OMARCHY_PATH/shell/Commons" "$tmp/shell/"
+cp -R BarWidget.qml CameraControls.qml i18n fonts "$tmp/plugin/"
+echo '{"tilt":true, "grab":true}' >"$tmp/config/omarchy/omakinesis.json"
+sed -e 's/OverlayWindow {/Item { property bool shown; property bool contentRevealed: shown/' \
+    -e '/IdleInhibitor {\|shownKeyboardFocus:\|WlrLayershell.namespace:\|mask: Region/d' Service.qml >"$tmp/plugin/Service.qml"
+echo 'import QtQuick
+Item { property var page; property bool held }' >"$tmp/plugin/Learn.qml"
+
+cat >"$tmp/shell/shell.qml" <<'QML'
+import QtQuick
+import Quickshell
+import qs.Ui
+
+ShellRoot {
+  id: test
+  property var service
+  property var widget
+  QtObject {
+    id: api
+    function serviceFor(id) { return test.service }
+  }
+  PluginBarApi {
+    id: bar
+    pluginId: "yamz8.omakinesis"
+    moduleName: pluginId
+    shell: api
+    barSize: 26
+  }
+  FloatingWindow {
+    implicitWidth: 160
+    implicitHeight: 40
+    Item { id: host; anchors.fill: parent }
+  }
+  function create(name, props) {
+    var component = Qt.createComponent("file://" + Quickshell.env("HOME") + "/plugin/" + name + ".qml")
+    if (component.status !== Component.Ready) throw new Error(component.errorString())
+    return component.createObject(host, props)
+  }
+  function check(ok, reason) { if (!ok) throw new Error(reason) }
+
+  Component.onCompleted: {
+    // A bar may come up before its service is published.
+    widget = create("BarWidget", {bar: bar})
+    service = create("Service", {})
+  }
+  Timer {
+    running: true
+    interval: 600
+    onTriggered: {
+      var w = test.widget, s = test.service
+      test.check(!s.hasMark(), "off cannot authorize capture")
+      test.check(s.options.grab === true, "settings not read")
+      for (var mode of ["live", "watch", "test", "check", "learn", "preview"]) {
+        s.apply(JSON.stringify({phase: "starting", mode: mode}))
+        test.check(s.hasMark() && w.mode === mode, mode + " missing camera indicator")
+      }
+      s.apply(JSON.stringify({phase:"watching", mode:"preview", camera:"<img src=x>", fps:30,
+        face:true, handSeen:false, action:"tilt left", actionId:1}))
+      test.check(s.action === "tilt left" && s.fps === 30 && s.hasMark(), "preview not updated")
+      test.check(w.plainTip(s.camera).indexOf("<") === -1, "markup reached the tooltip")
+      bar.barHidden = true
+      test.check(!s.hasMark(), "hidden bar allowed capture")
+      bar.barHidden = false
+      w.inTraySection = true
+      test.check(!s.hasMark(), "drawer allowed capture")
+      w.inTraySection = false
+      w.underFullscreen = true
+      test.check(s.covered && s.hasMark(), "fullscreen fallback missing")
+      s.apply('{"phase":"watching","side":"left","progress":"1","palm":-10}')
+      test.check(!s.done && s.progress === 0 && s.palm === 0, "invalid progress affected feedback")
+      s.apply('{"phase":"watching","side":"left","progress":1}')
+      s.apply('{"phase":"watching"}')
+      test.check(s.done && s.progress === 1, "completed ring disappeared too soon")
+      s.apply('{"phase":"results","mode":"learn"}')
+      test.check(!s.watching && !s.hasMark() && w.phase === "results", "camera marked active in results")
+      s.apply("{")
+      test.check(!s.hasMark(), "invalid state allowed capture")
+      s.apply('{"phase":"watching"}')
+      s.unregisterMark(w)
+      test.check(!s.hasMark(), "detached widget allowed capture")
+      console.log("OMAKINESIS_UI_OK")
+      Qt.quit()
+    }
+  }
+}
+QML
+if ! QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 8s quickshell -p "$tmp/shell" --no-color </dev/null >"$tmp/log" 2>&1 ||
+   ! grep -q "OMAKINESIS_UI_OK" "$tmp/log"; then
+  cat "$tmp/log" >&2
+  exit 1
+fi
+echo "ok - offscreen widget, camera visibility, preview and tooltip"
