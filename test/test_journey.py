@@ -85,6 +85,7 @@ class Journey(unittest.TestCase):
     return self
 
   def __exit__(self, *_):
+    self.assertNotIn("end", self.app.page, "Results announced camera off before release")
     self.opened = False
 
   def sleep(self, seconds):

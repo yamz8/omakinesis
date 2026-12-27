@@ -342,7 +342,7 @@ class Live:
     """One stretch with the camera on. Returns when the screen locks or the camera has to be opened again."""
     self.tilt, self.still, self.seen = None, [], self.clock()
     self.last_face = self.last_hand = self.last_frame = -10.
-    self.state.show(phase="starting", side="", progress=0, face=False, handSeen=False, fps=0)
+    self.state.show(phase="starting", side="", progress=0, face=None, handSeen=None, fps=0, action=None)
     try:
       self.look_around()
       self.look()
@@ -404,7 +404,8 @@ class Live:
         # The room got dark and the webcam slowed down: opening it again picks the fast settings.
         slow = slow + 1 if (camera.pictures - pictures) / (now - checked) < slowest and not getattr(camera, "by_hand", camera.dim) else 0
         self.state.show(fps=round((camera.pictures - pictures) / (now - checked), 1),
-                        face=now - self.last_face < 1.5, handSeen=now - self.last_hand < 1.5)
+                        face=now - self.last_face < 1.5 if self.options["tilt"] else None,
+                        handSeen=now - self.last_hand < 1.5 if self.grab else None)
         checked, pictures = now, camera.pictures
         if now - opened > self.STEADY:
           self.tries = 0

@@ -137,6 +137,9 @@ class Lessons(unittest.TestCase):
     for move in (1, 1.5, 1.5):
       p.calibration.carried(move)
     p.turn_to(len(learn.LESSONS))
+    self.assertNotIn("end", p.page)
+    p.next()
+    p.results_screen()
     self.assertTrue(p.page["recommendation"])
     proposal = calibration.RUNS / "calibration.json"
     values = json.loads(proposal.read_text())

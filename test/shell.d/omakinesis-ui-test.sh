@@ -52,6 +52,15 @@ ShellRoot {
     return component.createObject(host, props)
   }
   function check(ok, reason) { if (!ok) throw new Error(reason) }
+  function button(item, text) {
+    if (!item.visible) return null
+    if (item.text === text && typeof item.clicked === "function") return item
+    for (let child of item.children) {
+      let result = button(child, text)
+      if (result) return result
+    }
+    return null
+  }
 
   Component.onCompleted: {
     // A bar may come up before its service is published.
@@ -66,6 +75,17 @@ ShellRoot {
       test.check(s.hasWidget() && !s.hasMark(), "setup must see the widget without authorizing capture")
       test.check(w.mode === "off", "missing state reported live mode")
       test.check(s.options.grab === true, "settings not read")
+      // Wire menu selections to an array so this never starts a real process.
+      const menu = test.create("CameraControls", {service:s, width:318})
+      const choices = []
+      menu.run.connect(action => choices.push(action))
+      test.button(menu, "Preview").clicked()
+      test.button(menu, "Start live").clicked()
+      test.button(menu, "Check").clicked()
+      test.button(menu, "Practice").clicked()
+      test.button(menu, "Calibrate").clicked()
+      test.check(choices.join(",") === "preview,on,check,learn,learn --calibrate", "menu actions mixed up")
+      test.check(menu.trackingText === "" && !menu.previewing, "tracking shown while off")
       for (var mode of ["live", "watch", "test", "check", "learn", "preview"]) {
         s.apply(JSON.stringify({phase: "starting", mode: mode}))
         test.check(s.hasMark() && w.mode === mode, mode + " missing camera indicator")
@@ -73,6 +93,13 @@ ShellRoot {
       s.apply(JSON.stringify({phase:"watching", mode:"preview", camera:"<img src=x>", fps:30,
         face:true, handSeen:false, action:"tilt left", actionId:1}))
       test.check(s.action === "tilt left" && s.fps === 30 && s.hasMark(), "preview not updated")
+      test.check(menu.previewing && menu.trackingText.includes("Hand unseen"), "missing tracking feedback")
+      test.check(!test.button(menu, "Start live") && !test.button(menu, "Preview"), "conflicting Preview actions")
+      test.button(menu, "Stop camera").clicked()
+      test.check(choices.pop() === "off", "Stop failed")
+      const tiltOnly = test.create("CameraControls", {service:{phase:"watching", mode:"preview", options:{tilt:true},
+        proposed:{}, watching:true, fps:20, face:true, handSeen:false}, width:318})
+      test.check(tiltOnly.trackingText === "20 fps · Face seen", "inactive hand tracker marked unseen")
       test.check(w.plainTip(s.camera).indexOf("<") === -1, "markup reached the tooltip")
       bar.barHidden = true
       test.check(!s.hasWidget() && !s.hasMark(), "hidden bar accepted")
@@ -82,6 +109,8 @@ ShellRoot {
       w.inTraySection = false
       w.underFullscreen = true
       test.check(s.covered && s.hasMark(), "fullscreen fallback missing")
+      s.apply('{"phase":"lost","mode":"preview","action":"tilt left"}')
+      test.check(!menu.previewing && !menu.trackingText, "old action shown after disconnect")
       s.apply('{"phase":"watching","side":"left","progress":"1","palm":-10}')
       test.check(!s.done && s.progress === 0 && s.palm === 0, "invalid progress affected feedback")
       s.apply('{"phase":"watching","side":"left","progress":1}')
@@ -89,6 +118,9 @@ ShellRoot {
       test.check(s.done && s.progress === 1, "completed ring disappeared too soon")
       s.apply('{"phase":"results","mode":"learn"}')
       test.check(!s.watching && !s.hasMark() && w.phase === "results", "camera marked active in results")
+      test.check(!menu.canEdit && !test.button(menu, "Stop camera"), "results offered camera controls")
+      test.button(menu, "Close results").clicked()
+      test.check(choices.pop() === "off", "results cannot be dismissed")
       s.apply('{"phase":"off","mode":"off"}')
       test.check(w.mode === "off" && !s.hasMark(), "stopped worker reported live mode")
       s.apply("{")

@@ -209,7 +209,7 @@ def main():
     mode = "learn" if args.learn else "preview" if args.preview else "live"
   state, desktop = live.State(), live.Hyprland()
   try:
-    state.show(phase="starting", mode=mode, camera="", fps=0, face=False, handSeen=False)
+    state.show(phase="starting", mode=mode, camera="", fps=0, face=None, handSeen=None)
     # The shell might not have been able to watch a previously absent file.
     subprocess.run(["omarchy-shell", "-q", live.PLUGIN, "refresh"], timeout=2)
     for _ in range(10):

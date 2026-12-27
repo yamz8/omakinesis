@@ -6,9 +6,11 @@ This development build needs Omarchy with its built-in bar, Hyprland, a working 
 
 ## Set up this version
 
-Run the following in the checkout containing this README, with the Omarchy shell running.
+For a new installation, open a terminal in Omarchy and run these commands. Keep the checkout in place because the command and bar widget link to it.
 
 ```sh
+git clone https://github.com/yamz8/omakinesis.git
+cd omakinesis
 bin/omakinesis setup
 ```
 
@@ -26,7 +28,7 @@ Setup checks that the widget is attached, even when the camera is off. If an old
 4. When ready, run `omakinesis learn`. Practice creates three disposable windows and uses real numbered workspaces. It checks the session, round, process and window identity. It pauses if another window enters the lesson or focus leaves the practice area. Enter skips a movement and Escape stops practice. The typing exercise uses text you can discard. The camera closes before results appear.
 5. Start live control explicitly with `omakinesis on`. Practice always finishes with control off.
 
-Left-click the mark in the bar to toggle control or stop the current mode. Right-click for mode, camera, frame rate, tracking feedback, individual gesture switches, Preview, Check and Practice. Keep the mark on the visible bar outside the tray. A covered bar uses an overlay while watching in full screen.
+**Right-click the bar mark to try Preview.** The menu also shows camera status, tracking feedback, gesture switches, Check, Practice and Calibrate. Left-clicking the mark while the camera is off starts live control. Left-clicking during any session stops it. Keep the mark on the visible bar outside the tray. A covered bar uses an overlay while watching in full screen.
 
 ## Gestures
 

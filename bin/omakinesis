@@ -199,8 +199,9 @@ setup() {
   else
     echo "Ready. The camera is off until you turn it on."
   fi
-  echo "Learn the movements:  omakinesis learn"
-  echo "Turn it on and off:   omakinesis toggle, or click the mark in the bar"
+  echo "Try omakinesis preview to test gestures without moving windows."
+  echo "Right-click the mark in the bar for Practice and settings."
+  echo "Run omakinesis off to stop the camera."
 }
 
 # A link from $2 to $1, unless it is there already or $2 is the same place.

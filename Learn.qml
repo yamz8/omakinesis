@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -19,7 +20,7 @@ Item {
   readonly property string goal: page.goal || ""
   readonly property color ink: Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
-  readonly property color quiet: Util.alpha(Commons.Color.foreground, 0.62)
+  readonly property color quiet: Util.alpha(Commons.Color.foreground, 0.74)
 
   function tell(signal) { Quickshell.execDetached(["systemctl", "--user", "kill", "--kill-whom=main", "--signal=" + signal, "omakinesis.service"]) }
   function next() { tell("USR1") }
@@ -101,7 +102,13 @@ Item {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: { try { root.seen = JSON.parse(text()) } catch (error) {} }
+    onLoaded: {
+      try {
+        var data = JSON.parse(text())
+        root.seen = Array.isArray(data.hands) ? data : { hands: [] }
+      } catch (error) { root.seen = { hands: [] } }
+    }
+    onLoadFailed: root.seen = { hands: [] }
   }
 
   // ---- Drawing. A hand is 21 points, from the wrist to the tip of each finger.
@@ -194,8 +201,9 @@ Item {
     property string caption: ""
     property alias canvas: canvas
     signal paint(var ctx)
-    width: Style.space(208)
-    height: Style.space(156)
+    width: Style.space(strip.tight ? 144 : 208)
+    height: width * 0.75
+    anchors.verticalCenter: parent.verticalCenter
     color: Util.alpha(root.ink, 0.04)
     border.color: Util.alpha(root.ink, 0.14)
     border.width: 1
@@ -222,7 +230,9 @@ Item {
     id: strip
     visible: !root.ended && root.page.title !== undefined
     anchors { left: true; right: true; bottom: true }
-    implicitHeight: Style.space(188)
+    readonly property bool compact: width < Style.space(1000)
+    readonly property bool tight: width < Style.space(760)
+    implicitHeight: Style.space(tight ? 212 : 188)
     exclusiveZone: implicitHeight
     color: Commons.Color.background
     WlrLayershell.layer: WlrLayer.Overlay
@@ -235,14 +245,15 @@ Item {
     Row {
       id: row
       anchors.fill: parent
-      anchors.margins: Style.space(16)
-      spacing: Style.space(20)
+      anchors.margins: Style.space(strip.compact ? 12 : 16)
+      spacing: Style.space(strip.compact ? 12 : 20)
 
       Picture {
         id: show
-        caption: root.kind === "none" ? "" : "Do this"
+        visible: strip.width >= Style.space(600) || root.kind === "none"
+        caption: root.kind === "none" ? "Seconds left" : "Do this"
         property real t: 0
-        readonly property bool moves: strip.visible && root.goal !== "" && root.goal !== "seen" && root.goal !== "quiet"
+        readonly property bool moves: visible && root.goal !== "" && root.goal !== "seen" && root.goal !== "quiet"
         onTChanged: canvas.requestPaint()
         NumberAnimation on t { running: show.moves && !Style.reduceMotion; loops: Animation.Infinite; from: 0; to: 1; duration: Style.duration(root.kind === "one" ? 3200 : 3800) }
         Connections { target: root; function onGoalChanged() { show.canvas.requestPaint() } }
@@ -291,11 +302,15 @@ Item {
       }
 
       Item {
-        width: row.width - show.width - you.width - buttons.width - 3 * row.spacing
+        id: instructions
+        width: Math.max(1, row.width - buttons.width - row.spacing
+          - (show.visible ? show.width + row.spacing : 0) - (you.visible ? you.width + row.spacing : 0))
         height: row.height
 
         Text {
           id: heading
+          width: Math.min(implicitWidth, parent.width)
+          elide: Text.ElideRight
           textFormat: Text.PlainText
           text: root.page.title || ""
           color: root.accent
@@ -305,9 +320,9 @@ Item {
         }
         Text {
           textFormat: Text.PlainText
-          anchors.left: heading.right
-          anchors.leftMargin: Style.space(12)
-          anchors.right: parent.right
+          x: heading.width + Style.space(12)
+          width: Math.max(0, parent.width - x)
+          visible: implicitWidth <= width
           elide: Text.ElideRight
           text: root.page.does || ""
           color: root.quiet
@@ -320,9 +335,10 @@ Item {
           anchors.top: heading.bottom
           anchors.topMargin: Style.space(6)
           width: parent.width
-          height: Style.space(48)
+          height: Style.space(strip.tight ? 72 : 48)
           verticalAlignment: Text.AlignVCenter
           wrapMode: Text.WordWrap
+          elide: Text.ElideRight
           fontSizeMode: Text.Fit
           minimumPixelSize: Style.font.heading
           text: (root.page.tone === "good" ? "󰄬 " : "") + (root.page.text || "")
@@ -336,8 +352,8 @@ Item {
           anchors.top: prompt.bottom
           anchors.topMargin: Style.space(4)
           width: parent.width
+          height: Math.max(0, goals.y - y - Style.space(4))
           wrapMode: Text.WordWrap
-          maximumLineCount: 2
           elide: Text.ElideRight
           // What makes it harder than it has to be comes before the explanation.
           text: root.page.warn ? "󰀪 " + root.page.warn : (root.page.how || "")
@@ -346,8 +362,10 @@ Item {
           font.pixelSize: Style.font.body
         }
         Row {
+          id: goals
           anchors.bottom: parent.bottom
           spacing: Style.space(8)
+          visible: implicitWidth <= parent.width
           Repeater {
             model: (root.page.goals || []).length
             Rectangle {
@@ -372,10 +390,25 @@ Item {
             }
           }
         }
+        Text {
+          visible: !goals.visible
+          anchors.bottom: parent.bottom
+          width: parent.width
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+          text: {
+            var names = root.page.goals || [], at = root.page.at || 0
+            return at < names.length ? (at + 1) + " of " + names.length + "   " + names[at] : "Complete"
+          }
+          color: root.accent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
       }
 
       Picture {
         id: you
+        visible: !strip.compact && root.kind !== "none"
         caption: "You"
         readonly property bool empty: root.kind === "head" ? typeof root.seen.roll !== "number" : !(root.seen.hands || []).length
         Connections { target: root; function onSeenChanged() { you.canvas.requestPaint() } }
@@ -421,8 +454,10 @@ Item {
   PanelWindow {
     id: end
     visible: root.ended
-    implicitWidth: Style.space(620)
-    implicitHeight: card.implicitHeight + 2 * Style.space(24)
+    readonly property int inset: Style.space(20)
+    readonly property int availableHeight: screen ? screen.height - 2 * inset : Style.space(640)
+    implicitWidth: screen ? Math.min(Style.space(620), screen.width - 2 * inset) : Style.space(620)
+    implicitHeight: card.implicitHeight + 2 * inset
     color: Commons.Color.background
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "omakinesis-learn"
@@ -432,69 +467,129 @@ Item {
     Column {
       id: card
       focus: root.ended
-      Keys.onPressed: event => root.key(event)
-      x: Style.space(24)
-      y: Style.space(24)
+      Keys.onPressed: event => {
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+          var delta = (event.key === Qt.Key_Down ? 1 : -1) * Style.space(40)
+          results.contentY = Math.max(0, Math.min(results.contentY + delta, results.contentHeight - results.height))
+          event.accepted = true
+        } else root.key(event)
+      }
+      x: end.inset
+      y: end.inset
       width: parent.width - 2 * x
       spacing: Style.space(12)
       Text {
         textFormat: Text.PlainText
+        id: title
         text: "How it went"
         color: root.ink
         font.family: Style.font.family
         font.pixelSize: Style.font.display
         font.bold: true
       }
-      Repeater {
-        model: root.page.end || []
-        Item {
-          id: line
-          required property var modelData
-          readonly property bool all: modelData.done >= modelData.of
-          width: card.width
-          height: words.height
+      Text {
+        id: summary
+        textFormat: Text.PlainText
+        readonly property int done: (root.page.end || []).reduce((n, lesson) => n + lesson.done, 0)
+        readonly property int total: (root.page.end || []).reduce((n, lesson) => n + lesson.of, 0)
+        text: done + " of " + total + " goals completed"
+        color: root.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.heading
+      }
+      // On a small display keep the summary, camera status and Done within reach.
+      Flickable {
+        id: results
+        width: card.width
+        height: Math.min(contentHeight, Math.max(1, end.availableHeight - 2 * end.inset
+          - title.height - summary.height - footer.height - 3 * card.spacing))
+        contentWidth: width
+        contentHeight: body.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        WheelScroll { flickable: results }
+        Controls.ScrollBar.vertical: Controls.ScrollBar {
+          policy: results.contentHeight > results.height ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
+        }
+        Column {
+          id: body
+          width: results.width - Style.space(16)
+          spacing: card.spacing
+          Repeater {
+            model: root.page.end || []
+            Item {
+              id: line
+              required property var modelData
+              readonly property bool all: modelData.done >= modelData.of
+              width: body.width
+              height: words.height
+              Text {
+                textFormat: Text.PlainText
+                text: line.all ? "󰄬" : line.modelData.done + "/" + line.modelData.of
+                color: line.all ? root.accent : Commons.Color.warning
+                font.family: Style.font.family
+                font.pixelSize: Style.font.heading
+              }
+              Column {
+                id: words
+                x: Style.space(48)
+                width: parent.width - x
+                Text {
+                  textFormat: Text.PlainText
+                  text: line.modelData.title
+                  color: root.ink
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.heading
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  visible: text !== ""
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: line.modelData.missed ? line.modelData.missed + (line.modelData.missed === 1 ? " try" : " tries") + " missed. " + line.modelData.why : ""
+                  color: root.quiet
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+              }
+            }
+          }
           Text {
             textFormat: Text.PlainText
-            text: line.all ? "󰄬" : line.modelData.done + "/" + line.modelData.of
-            color: line.all ? root.accent : Commons.Color.warning
+            visible: text !== ""
+            width: body.width
+            wrapMode: Text.WordWrap
+            text: root.page.recommendation || ""
+            color: root.accent
             font.family: Style.font.family
-            font.pixelSize: Style.font.heading
-          }
-          Column {
-            id: words
-            x: Style.space(48)
-            width: parent.width - x
-            Text {
-              textFormat: Text.PlainText
-              text: line.modelData.title
-              color: root.ink
-              font.family: Style.font.family
-              font.pixelSize: Style.font.heading
-            }
-            Text {
-              textFormat: Text.PlainText
-              visible: text !== ""
-              width: parent.width
-              wrapMode: Text.WordWrap
-              text: line.modelData.missed ? line.modelData.missed + (line.modelData.missed === 1 ? " try" : " tries") + " missed: " + line.modelData.why : ""
-              color: root.quiet
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-            }
+            font.pixelSize: Style.font.body
           }
         }
       }
-      Text {
-        textFormat: Text.PlainText
-        visible: text !== ""
+      Item {
+        id: footer
         width: card.width
-        wrapMode: Text.WordWrap
-        text: root.page.recommendation || ""
-        color: root.accent
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
+        height: Math.max(status.height, doneButton.height)
+        Text {
+          id: status
+          textFormat: Text.PlainText
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - doneButton.width - card.spacing
+          wrapMode: Text.WordWrap
+          text: "Camera off. Results close automatically after " + (root.page.timeout || 60) + " seconds."
+          color: root.quiet
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+        Button {
+          id: doneButton
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Done"
+          bordered: true
+          onClicked: root.next()
+        }
       }
-      Button { text: "Done"; bordered: true; onClicked: root.next() }
     }
   }
 }

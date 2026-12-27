@@ -17,11 +17,13 @@ ln -s "$OMARCHY_PATH/shell/Ui" "$OMARCHY_PATH/shell/Commons" "$tmp/shell/"
 ln -s /usr/bin/false "$tmp/bin/systemctl"
 export PATH="$tmp/bin:$PATH"
 
-# Only the strip and results use Wayland layer surfaces. Expose the instantiator
-# to inspect the real practice windows without changing their lifecycle or titles.
+# Substitute offscreen windows for the layer surfaces. Give the strip a narrow
+# screen and the results a short one, so both must adapt to limited space.
 sed -e 's/PanelWindow {/FloatingWindow {/' \
-    -e 's/anchors { left: true; right: true; bottom: true }/implicitWidth: 1440/' \
+    -e 's/anchors { left: true; right: true; bottom: true }/implicitWidth: 640/' \
+    -e 's/readonly property int availableHeight: .*/readonly property int availableHeight: 320/' \
     -e '/exclusiveZone:\|WlrLayershell\.\|IdleInhibitor {/d' \
+    -e '/^  id: root/a\  readonly property alias message: prompt\n  readonly property alias chips: goals\n  readonly property alias capture: you\n  readonly property alias demo: show\n  readonly property alias totals: summary\n  readonly property alias scores: results\n  readonly property alias panel: end' \
     -e 's/Instantiator {/readonly property alias practiceWindows: windows\n  Instantiator { id: windows/' \
     Learn.qml >"$tmp/plugin/Learn.qml"
 
@@ -48,10 +50,19 @@ ShellRoot {
       var item = lesson.item, windows = item.practiceWindows
       if (item.ended) {
         if (windows.count !== 0) throw new Error("Practice windows still open on results page")
+        if (item.totals.done !== 22 || item.totals.total !== 23) throw new Error("Incorrect goal total")
+        if (item.panel.implicitHeight > 320 || item.scores.height >= item.scores.contentHeight)
+          throw new Error("Results must scroll without hiding Done")
         console.log("PRACTICE_DONE")
         Qt.quit()
         return
       }
+      if (item.message.truncated || item.message.contentHeight > item.message.height)
+        throw new Error("Clipped instructions in " + item.page.title)
+      if (item.chips.visible && item.chips.width > item.chips.parent.width)
+        throw new Error("Goals extend beyond instructions")
+      if (item.kind === "none" && (item.capture.visible || item.demo.caption !== "Seconds left"))
+        throw new Error("Quiet typing should show a labeled timer without hand tracking")
       if (windows.count !== 3) throw new Error("Expected three practice windows")
       var current = [0, 1, 2].map(i => windows.objectAt(i))
       if (!current.every(w => w.visible && test.previous.indexOf(w) < 0))
@@ -80,7 +91,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
-from omakinesis.learn import LESSONS, Practice
+from omakinesis.learn import LESSONS, Practice, WHY
 from omakinesis.live import DEFAULTS
 
 practice = Practice(DEFAULTS, SimpleNamespace(ask=None), None)
@@ -89,6 +100,11 @@ pages = []
 for practice.index in range(len(LESSONS) + 1):
   if practice.lesson:
     practice.round += 1
+    lesson = practice.lesson
+    total = len(lesson["goals"])
+    practice.results[lesson["id"]] = dict(title=lesson["title"], of=total, done=total - int(lesson["id"] == "throw"), misses={})
+    practice.at = total - 1
+    practice.prompt = (WHY["throw", "drop"], "bad") if lesson["id"] == "throw" else ("", "")
   practice.show()
   pages.append(practice.page)
 os.environ["PRACTICE_PAGES"] = json.dumps(pages)

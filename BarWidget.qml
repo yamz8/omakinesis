@@ -91,6 +91,7 @@ BarWidget {
       contentWidth: width
       contentHeight: form.implicitHeight
       boundsBehavior: Flickable.StopAtBounds
+      Keys.onEscapePressed: root.close()
       onVisibleChanged: if (!visible) contentY = 0
 
       CameraControls {

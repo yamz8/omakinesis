@@ -15,29 +15,29 @@ from .track import RUNS, runtime_folder, write_json
 
 # kind: the hands or the head it is done with. Each goal is what the movement is called when it has worked.
 LESSONS = (
-  dict(id="hello", kind="one", title="Can I see you?", does="Camera and light first",
-       how="Hold up one open hand, with the palm to the camera.", goals=["seen"]),
-  dict(id="pick", kind="one", title="Choose a window", does="Point at it",
-       how="Move your open hand and the border goes along. Close it to take that window.",
+  dict(id="hello", kind="one", title="Check your hand", does="Camera and lighting",
+       how="Face your palm toward the camera and hold it still for two seconds.", goals=["seen"]),
+  dict(id="pick", kind="one", title="Choose a window", does="Point with your palm",
+       how="Move your open hand to highlight a window. Close your hand to grab it.",
        goals=["pick 1", "pick 3", "pick 2"]),
-  dict(id="carry", kind="one", title="Move a window", does="Puts it in another place",
-       how="Hold up an open hand until the border closes. Close it to take the window, move, and open it.", goals=["drop"] * 3),
-  dict(id="throw", kind="one", title="Throw a window", does="To the next workspace",
-       how="Take a window and push or flick it past the edge. Open your hand when the arrow shows up.", goals=["throw right", "throw left"] * 2),
+  dict(id="carry", kind="one", title="Move a window", does="Grab and release",
+       how="Wait for the border to close. Make a fist to move the window, then open your hand to drop it.", goals=["drop"] * 3),
+  dict(id="throw", kind="one", title="Throw a window", does="Move between workspaces",
+       how="Push a held window past the edge. Open your hand when the arrow points the right way.", goals=["throw right", "throw left"] * 2),
   dict(id="stretch", kind="two", title="Stretch a window", does="Bigger or smaller",
-       how="Hold up both hands, open, until the border closes. Close both to take the window by its sides.", goals=["bigger", "smaller", "bigger"]),
-  dict(id="full", kind="two", title="Full screen", does="Fills the screen, and back",
-       how="Take the window with both hands. Pull all the way apart, or push together.", goals=["full screen", "back from full screen"] * 2),
-  dict(id="tilt", kind="head", title="Switch workspace", does="Next or previous one",
-       how="Tilt your head toward your shoulder, and hold it until the ring is full.", goals=["tilt right", "tilt left"] * 2),
-  dict(id="type", kind="none", title="Now just type", does="Nothing should happen",
-       how="Type anything in the window until the time is up.", goals=["quiet"]),
+       how="Show both palms until the border closes. Make two fists, resize the window and release.", goals=["bigger", "smaller", "bigger"]),
+  dict(id="full", kind="two", title="Full screen", does="Enter and exit",
+       how="Grab with both hands. Pull all the way apart to fill the screen or push together to return.", goals=["full screen", "back from full screen"] * 2),
+  dict(id="tilt", kind="head", title="Switch workspaces", does="Tilt left or right",
+       how="Hold the tilt until the ring fills. Return upright before the next tilt.", goals=["tilt right", "tilt left"] * 2),
+  dict(id="type", kind="none", title="Typing check", does="Watch for accidental gestures",
+       how="Type in the practice window until time runs out. Your windows should stay in place.", goals=["quiet"]),
 )
 NAMES = {"seen": "Seen", "pick 1": "Window 1", "pick 2": "Window 2", "pick 3": "Window 3", "drop": "Move it", "throw right": "Right", "throw left": "Left", "bigger": "Bigger", "smaller": "Smaller",
          "full screen": "Full screen", "back from full screen": "Back", "tilt right": "Right", "tilt left": "Left", "quiet": "Undisturbed"}
 # What to say when something else happened than what was asked for.
 WHY = {
-  ("throw", "drop"): "That put it down. Push it further, until you see the arrow, and then open your hand",
+  ("throw", "drop"): "Push until you see the arrow, then release",
   ("drop", "throw right"): "That sent it to the next workspace. Let go before the arrow shows up",
   ("drop", "throw left"): "That sent it to the previous workspace. Let go before the arrow shows up",
   ("throw right", "throw left"): "That went left. This one goes to the right",
@@ -140,6 +140,7 @@ class Practice(Live):
     """The camera context has closed. Wait for Done, Escape, a lock or the timeout."""
     self.state.show(phase="results", camera="", fps=0, face=False, handSeen=False,
                     hand="", box=None, palm=0, way="", side="", progress=0)
+    self.show()
     until = self.clock() + self.END
     while not self.asked and self.clock() < until and not self.desktop.locked():
       self.sleep(0.2)
@@ -237,10 +238,13 @@ class Practice(Live):
       if proposal:
         calibration.save(proposal)
         hand = f", hand sensitivity ×{proposal['hand_scale']}" if "hand_scale" in proposal else ""
-        self.recommendation = f"Suggested tilt {proposal['angle']}°, hold {proposal['hold']} s{hand}. To use these settings after practice, run omakinesis apply-calibration."
+        self.recommendation = f"Suggested tilt {proposal['angle']}°, hold {proposal['hold']} s{hand}. To use these settings, close this panel and choose Apply calibration in the bar menu."
       else:
         self.recommendation = "No new settings suggested. Complete four tilts to calibrate."
-    self.show()
+    # The results panel says the camera is off. Let results_screen publish
+    # that page only after the camera context has finished closing.
+    if self.lesson:
+      self.show()
 
   def fresh_windows(self):
     here = self.here()
@@ -499,7 +503,7 @@ class Practice(Live):
     if not self.lesson:
       self.write(on=True, end=[dict(title=r["title"], done=r["done"], of=r["of"], missed=sum(r["misses"].values()),
                                     why=max(r["misses"], key=r["misses"].get, default="")) for r in self.results.values()],
-                 round=self.round, windows=0, recommendation=self.recommendation)
+                 round=self.round, windows=0, recommendation=self.recommendation, timeout=int(self.END))
       return
     l, now = self.lesson, self.clock()
     text, tone = self.note if now < self.note_until else self.prompt
