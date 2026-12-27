@@ -64,6 +64,7 @@ ShellRoot {
     onTriggered: {
       var w = test.widget, s = test.service
       test.check(s.hasWidget() && !s.hasMark(), "setup must see the widget without authorizing capture")
+      test.check(w.mode === "off", "missing state reported live mode")
       test.check(s.options.grab === true, "settings not read")
       for (var mode of ["live", "watch", "test", "check", "learn", "preview"]) {
         s.apply(JSON.stringify({phase: "starting", mode: mode}))
@@ -88,9 +89,12 @@ ShellRoot {
       test.check(s.done && s.progress === 1, "completed ring disappeared too soon")
       s.apply('{"phase":"results","mode":"learn"}')
       test.check(!s.watching && !s.hasMark() && w.phase === "results", "camera marked active in results")
+      s.apply('{"phase":"off","mode":"off"}')
+      test.check(w.mode === "off" && !s.hasMark(), "stopped worker reported live mode")
       s.apply("{")
-      test.check(!s.hasMark(), "invalid state allowed capture")
+      test.check(w.mode === "off" && !s.hasMark(), "invalid state allowed capture")
       s.apply('{"phase":"watching"}')
+      test.check(w.mode === "live", "legacy active state lost its mode")
       s.unregisterMark(w)
       test.check(!s.hasMark(), "detached widget allowed capture")
       console.log("OMAKINESIS_UI_OK")

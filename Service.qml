@@ -65,7 +65,7 @@ Item {
   readonly property var proposed: readObject(suggestion.text)
 
   property string phase: "off"
-  property string mode: "live"
+  property string mode: "off"
   property string camera: ""
   property int fps: 0
   property var face: null
@@ -90,7 +90,7 @@ Item {
   function apply(json) {
     var next = readObject(json)
     phase = ["starting", "watching", "paused", "away", "dark", "lost", "results"].includes(next.phase) ? next.phase : "off"
-    mode = ["learn", "check", "watch", "test", "preview"].includes(next.mode) ? next.mode : "live"
+    mode = phase === "off" ? "off" : ["learn", "check", "watch", "test", "preview"].includes(next.mode) ? next.mode : "live"
     camera = typeof next.camera === "string" ? next.camera.slice(0, 100) : ""
     fps = Number.isFinite(next.fps) && next.fps > 0 && next.fps < 1000 ? Math.round(next.fps) : 0
     face = typeof next.face === "boolean" ? next.face : null

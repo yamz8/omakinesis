@@ -26,7 +26,7 @@ BarWidget {
   Component.onDestruction: if (service) service.unregisterMark(root)
 
   property string phase: service ? service.phase : "off"
-  readonly property string mode: service ? service.mode : "live"
+  readonly property string mode: service ? service.mode : "off"
   property bool opened: false
   function close() { opened = false }
 
