@@ -208,6 +208,22 @@ def saved_controls(key) -> Path:
   return runtime_folder() / f"{key}.controls.json"
 
 
+def _restore_device(device, values):
+  # A replug or partial restore can leave exposure automatic again. The
+  # camera then refuses the exposure time and gain that _settle changed.
+  if {"auto_exposure", "exposure_time_absolute"} <= values.keys():
+    values = {name: values[name] for name in RESTORE if name in values}
+    mode = cameras.controls(device).get("auto_exposure", {}).get("value")
+    if mode is not None and mode != 1:
+      try:
+        cameras.set_controls(device, {"auto_exposure": 1})
+      finally:
+        # Even a timed-out mode switch may have reached the camera.
+        cameras.set_controls(device, values)
+      return
+  cameras.set_controls(device, values)
+
+
 def restore_controls(found=None) -> None:
   """Every camera gets back what was saved for it, whatever /dev/video number it has by now."""
   waiting = list(runtime_folder().glob("*.controls.json"))
@@ -222,8 +238,8 @@ def restore_controls(found=None) -> None:
     for camera in found:
       if camera.usable and saved == saved_controls(camera.key):
         try:
-          cameras.set_controls(camera.device, values)
-        except RuntimeError as error:
+          _restore_device(camera.device, values)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
           failures.append(str(error))
         else:
           saved.unlink(missing_ok=True)
