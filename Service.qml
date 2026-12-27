@@ -30,6 +30,9 @@ Item {
   // hands can still return from fullscreen. A hidden or missing bar fails closed.
   readonly property bool covered: marks.some(m => m && m.attached && m.underFullscreen)
   readonly property bool watching: phase !== "off" && phase !== "paused" && phase !== "lost" && phase !== "results"
+  function hasWidget() {
+    return marks.some(m => m && m.service === root && m.attached)
+  }
   function hasMark() {
     return phase !== "off" && phase !== "results" && marks.some(m => m && m.service === root && m.phase === phase && m.attached
       && (!m.underFullscreen || !watching || panel.contentRevealed))
@@ -156,6 +159,8 @@ Item {
     target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
     function refresh(): string { file.reload(); lessonFile.reload(); root.readOptions(); return "ok" }
+    // Setup can verify a loaded widget without authorizing camera access.
+    function attached(): string { return root.hasWidget() ? "yes" : "no" }
     function visible(): string { return root.hasMark() ? "yes" : "no" }
     function state(): string { return JSON.stringify({ phase: root.phase, mode: root.mode, marked: root.hasMark(), side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
   }

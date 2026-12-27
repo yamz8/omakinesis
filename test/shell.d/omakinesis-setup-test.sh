@@ -29,8 +29,14 @@ name=${0##*/}
 case "$name $*" in
   "unshare "*" true") exit 0 ;;
   "omarchy-cmd-missing v4l2-ctl") exit 1 ;;
-  "systemctl --user --quiet is-active omakinesis") exit 3 ;;
+  "systemctl --user --quiet is-active omakinesis") [[ -f $HOME/running ]] || exit 3 ;;
   "omarchy-notification-send "*) exit 0 ;;
+  "sleep 0.1") exit 0 ;;
+  "omarchy-shell shell reloadPlugins") echo yes >"$HOME/reloaded" ;;
+  "omarchy-shell yamz8.omakinesis attached")
+    if [[ -f $HOME/cached || ( -f $HOME/legacy && ! -f $HOME/reloaded ) ]]; then exit 1; fi
+    if [[ ! -f $HOME/enabled || -f $HOME/hidden ]]; then echo no; else echo yes; fi
+    ;;
   "omarchy-shell shell ping"|"omarchy-shell shell rescanPlugins"|"omarchy-shell -q yamz8.omakinesis refresh") ;;
   "omarchy-plugin-list --json")
     enabled=false
@@ -43,7 +49,7 @@ esac
 echo "$name $*" >>"$HOME/calls"
 SH
 chmod +x "$tools/stub"
-for tool in unshare omarchy-cmd-missing systemctl systemd-run omarchy-notification-send omarchy-shell \
+for tool in unshare sleep omarchy-cmd-missing systemctl systemd-run omarchy-notification-send omarchy-shell \
             omarchy-plugin-list omarchy-plugin-enable omarchy-pkg-add curl v4l2-ctl; do
   ln -s stub "$tools/$tool"
 done
@@ -71,6 +77,10 @@ setup "$checkout/bin/omakinesis"
 jq -e '.tilt == true and .hold == 0.8 and .grab == false and .throw == false and .stretch == false and .fullscreen == false' "$config" >/dev/null
 grep -Fxq 'omarchy-plugin-enable yamz8.omakinesis' "$home/calls"
 grep -Fxq 'omarchy-shell -q yamz8.omakinesis refresh' "$home/calls"
+grep -Fq 'Ready. The camera is off' "$home/out"
+echo yes >"$home/running"
+setup "$command_path"
+grep -Fq 'Camera control is already running' "$home/out"
 
 # Main's manual installer already created these links. Preserve both links and
 # any user settings when upgrading, including when invoked through the link.
@@ -80,15 +90,37 @@ ln -s "$checkout/bin/omakinesis" "$command_path"
 ln -s "$checkout" "$plugin"
 echo '{"tilt":true,"grab":true,"angle":21,"hold":1.2,"reverse":true}' >"$config"
 echo yes >"$home/enabled"
+echo yes >"$home/legacy"
 before=$(stat -c '%d:%i' "$command_path" "$plugin")
 cp "$config" "$home/original"
 setup "$command_path"
+[[ -f $home/reloaded ]]
 cmp "$config" "$home/original"
 [[ $before == "$(stat -c '%d:%i' "$command_path" "$plugin")" ]]
 if grep -Eq 'enable|rescanPlugins' "$home/calls"; then
   echo "An already enabled checkout was enabled again." >&2
   exit 1
 fi
+
+# A hidden bar or tray placement has a layout entry but no visible mark.
+echo yes >"$home/hidden"
+if setup "$command_path"; then
+  echo "Setup reported ready without a visible widget." >&2
+  exit 1
+fi
+grep -q "outside the tray" "$home/out"
+[[ $(grep -c 'shell reloadPlugins' "$home/calls") == 1 ]]
+
+# Reloading plugins may still leave the old QML cached under a linked checkout.
+new_home stale
+echo yes >"$home/enabled"
+echo yes >"$home/cached"
+if setup "$checkout/bin/omakinesis"; then
+  echo "Setup reported ready while the old widget was cached." >&2
+  exit 1
+fi
+[[ -f $home/reloaded ]]
+grep -Fq 'omarchy restart shell' "$home/out"
 
 # Even a dangling link can belong to a checkout on a disconnected drive.
 for target in command plugin; do

@@ -1,5 +1,5 @@
 """What the whole program would have done to the windows of people who only talk, sign or gesture. The real tracking and
-rules run on videos in their own time, with a pretend desktop of three windows. Writes nothing.
+rules run on videos in their own time, with a pretend desktop of three windows per fresh workspace. State stays in a temporary directory.
 
 Usage: omakinesis python test/evidence/accidents.py [--awake] [--tilt] [--seconds N] [video ...]
   --awake   measure as before resting was added, to compare
@@ -24,21 +24,40 @@ class Desktop:
   """Three windows side by side, and only what the program asks for."""
 
   def __init__(self):
-    self.workspace, self.active, self.steps = 2, "0x1", []
-    self.windows = {f"0x{i}": dict(address=f"0x{i}", at=[640 * i, 30], size=[640, 1050], floating=False, fullscreen=0, pinned=False, grouped=[], monitor=0, workspace=dict(id=2)) for i in range(3)}
+    self.workspace, self.windows, self.steps = 2, {}, []
+    self.populate()
+
+  def populate(self):
+    # An accidental tilt should not suppress subsequent hand tests on an empty workspace.
+    first = len(self.windows)
+    for i in range(3):
+      address = f"0x{first + i:x}"
+      self.windows[address] = dict(address=address, at=[640 * i, 30], size=[640, 1050], floating=False,
+                                   fullscreen=0, pinned=False, grouped=[], monitor=0, workspace=dict(id=self.workspace))
+    self.active = f"0x{first + 1:x}"
 
   def shown(self): return True
   def locked(self): return False
   def tell(self, *_): pass
-  def switch(self, step): self.steps.append(step)
+  def switch(self, step):
+    self.steps.append(step)
+    self.workspace = max(1, self.workspace + int(step))
+    self.active = next((a for a, w in self.windows.items() if w["workspace"]["id"] == self.workspace), None)
+    if self.active is None:
+      self.populate()
+    return True
 
   def ask(self, command):
     if command.startswith("j/"):
       what = command[2:].split()[0]
-      return json.dumps({"activewindow": self.windows[self.active], "clients": list(self.windows.values()), "activeworkspace": dict(id=self.workspace),
+      return json.dumps({"activewindow": self.windows.get(self.active, {}), "clients": list(self.windows.values()), "activeworkspace": dict(id=self.workspace),
                          "monitors": [dict(id=0, x=0, y=0, width=1920, height=1080, scale=1, transform=0, reserved=[0, 30, 0, 0])], "getoption": dict(int=5)}[what])
     if found := re.search(r'focus\({ window = "address:(\w+)"', command):
       self.active = found[1]
+    elif "window.float(" in command:
+      self.windows[self.active]["floating"] = 'action = "on"' in command
+    elif found := re.search(r"window.move\(.* x = (-?\d+), y = (-?\d+)", command):
+      self.windows[self.active]["at"] = [int(x) for x in found.groups()]
     elif 'workspace = "r' in command:
       self.workspace = max(1, self.workspace + (1 if "r+1" in command else -1))
       self.windows[self.active]["workspace"]["id"] = self.workspace
@@ -69,12 +88,16 @@ def measure(path, start, seconds, options):
     face = hand = True
     hands, resting = 1, False
     def __init__(self, *_, **__): self.movement, self.measure = track.Movement(), track.Measure()
-    def __enter__(self): return self
-    def __exit__(self, *_): self.measure.close()
+    def __enter__(self):
+      # Live reads the camera rate before asking for the first sample.
+      self.film = cv2.VideoCapture(str(path))
+      self.rate = self.promised = self.film.get(cv2.CAP_PROP_FPS)
+      return self
+    def __exit__(self, *_):
+      self.film.release()
+      self.measure.close()
     def samples(self, skip):
-      film = cv2.VideoCapture(str(path))
-      fps = film.get(cv2.CAP_PROP_FPS)
-      self.rate = self.promised = fps
+      film, fps = self.film, self.rate
       film.set(cv2.CAP_PROP_POS_FRAMES, start * fps)
       for i in range(int(seconds * fps)):
         if not film.grab():
@@ -95,7 +118,6 @@ def measure(path, start, seconds, options):
           yield s
         else:
           spent[0] += time.process_time() - began
-      film.release()
       raise KeyboardInterrupt
 
   class Watched(live.Live):

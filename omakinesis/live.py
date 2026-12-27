@@ -92,6 +92,7 @@ class Hyprland:
 
 
 class Live:
+  FRESH = 0.5     # maximum gap between active hand samples or age of a model result
   CHECK = 1.0     # seconds between looks at the lock screen
   ALONE = 5.0     # seconds without a face before looking less often
   CALM = 1.5      # seconds of a still head that set the center
@@ -294,7 +295,7 @@ class Live:
 
   def feed(self, s):
     if self.grab and (self.grab.interested or self.stretch.interested):
-      if self.desktop.locked() or s.t - self.last_frame > 0.5:
+      if self.desktop.locked() or s.t - self.last_frame > self.FRESH:
         self.cancel()
         return
     self.last_frame = s.t
@@ -381,6 +382,13 @@ class Live:
         self.worked = True
         if self.clock() - checked >= self.CHECK and self.desktop.locked():
           return
+        # Capture timestamps may still be close together when inference stalls.
+        # A delayed result cannot commit the last frame of a tilt or release.
+        if self.clock() - s.t > self.FRESH:
+          self.cancel()
+          self.tilt, self.still = None, []
+          self.state.show(phase="starting", side="", progress=0, face=False, handSeen=False)
+          continue
         # The first frame after deliberate idle sampling can blur. Give the
         # tracker one prompt retry before treating it as a lost face. Never
         # extend an active hold or credit the idle interval toward one.
@@ -494,7 +502,7 @@ def run(practice=None, preview=False, state=None) -> int:
     subprocess.run(["omarchy-notification-send", "Camera control stopped", why])
     return 1
   finally:
-    state.show(phase="off", side="", progress=0, hand="", palm=0, box=None, way="")
+    state.show(phase="off", stopping=True, side="", progress=0, hand="", palm=0, box=None, way="")
 
 
 def end_practice():

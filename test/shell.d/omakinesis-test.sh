@@ -609,8 +609,12 @@ for skipped in (dict(fullscreen=2), dict(pinned=True), dict(grouped=["0xa", "0xc
   assert carry(1, 0, **skipped) == [], skipped
 h = Hypr(); c = Carry(h); c.lift(); c.move(1, 0); h.here = 2; c.drop()
 assert not any("cursor" in x or "layout" in x for x in h.said) and '"off"' in h.said[-1], "on another workspace it only goes back"
-h = Hypr(); c = Carry(h); c.lift(); c.move(1, 0); c.held["area"] = None; real = h.ask
-h.ask = lambda command: real(command) if "clients" not in command else "{"
+h = Hypr(); c = Carry(h); c.lift(); c.move(1, 0); real = c.ask
+def failed_landing(command):
+  if command == "j/clients" and any("cursor.move" in cmd for cmd in h.said):
+    return "{"
+  return real(command)
+c.ask = failed_landing
 c.drop()
 assert '"off"' in h.said[-1] and not c.path.exists(), "a window still goes back when its place can't be worked out"
 h = Hypr(); c = Carry(h); c.lift(); assert c.move(.2, -.2) and c.place() == [600, 30, 600, 640]; c.drop()
@@ -1007,6 +1011,8 @@ omakinesis preview >/dev/null
 echo '{"mode":"preview","phase":"watching"}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
 omakinesis throw on >/dev/null
 [[ $(tail -1 "$FAKE/started") == "worker run --preview" ]]
+echo '{"mode":"off","phase":"off","stopping":true}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
+[[ $(omakinesis status) == "Camera control is off (finishing cleanup)" ]]
 omakinesis off >/dev/null
 for command in check "watch tilt" "test --count 1"; do
   read -ra arguments <<<"$command"

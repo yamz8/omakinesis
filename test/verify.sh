@@ -23,7 +23,16 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 
 shellcheck bin/omakinesis test/verify.sh test/shell.d/*.sh
-omarchy-plugin-validate .
+# Validate the distributable files. A legacy checkout may still have a local
+# Python environment containing symlinks. Preserve any links in source files
+# so the Omarchy validator will reject them as it does during installation.
+if [[ -e .git ]]; then
+  mkdir "$tmp/package"
+  git ls-files --cached --others --exclude-standard -z | tar --null -T - -cf - | tar -C "$tmp/package" -xf -
+  omarchy-plugin-validate "$tmp/package"
+else
+  omarchy-plugin-validate .
+fi
 cp "$OMARCHY_PATH/shell/.qmllint.ini" ./*.qml "$tmp/"
 ln -s "$OMARCHY_PATH/shell" "$tmp/qs"
 (cd "$tmp" && "$qmllint" -I "$tmp" ./*.qml)

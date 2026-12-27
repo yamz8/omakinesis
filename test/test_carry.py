@@ -1,10 +1,12 @@
 """Fault injection for native workspace transfers and read-only previews. No compositor needed."""
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -102,6 +104,54 @@ class Transfers(unittest.TestCase):
     d.monitor.update(width=640, height=400, x=-640)
     Carry(d).cancel()
     self.assertEqual(d.window["at"], [-400, 100])
+
+  def test_geometry_change_during_carry_or_resize(self):
+    for gesture in ("move", "drop", "throw", "resize"):
+      with self.subTest(gesture=gesture):
+        d = Desktop()
+        c = Carry(d)
+        if gesture == "resize":
+          self.assertTrue(c.hold() and c.pull(.2))
+        else:
+          self.assertTrue(c.lift() and c.move(2, 0))
+        d.sent.clear()
+        d.monitor.update(width=640, height=400, x=-640)
+        if gesture == "resize":
+          self.assertFalse(c.pull(.4))
+          self.assertFalse(d.sent)
+        else:
+          if gesture == "move":
+            self.assertFalse(c.move(2, 0))
+          elif gesture == "throw":
+            self.assertFalse(c.throw("right"))
+          else:
+            c.drop()
+          self.assertFalse(any("workspace" in cmd for cmd in d.sent))
+          self.assertEqual(d.window["at"], [-400, 100])
+          self.assertFalse(self.record.exists())
+
+  def test_stale_inference_cannot_commit_a_throw(self):
+    for delayed in (False, True):
+      d = Desktop()
+      d.shown = lambda: True
+      now = [100.]
+
+      def samples(skip):
+        for i in range(120):
+          t = 100 + i / 30
+          now[0] = t + (2 if delayed and i >= 91 else 0)
+          x = .35 + .44 * min(1, max(0, i - 35) / 45)
+          palm = i < 25 or i >= 91
+          yield Sample(t=t, hand_x=x, hand_y=.4, hand_size=.1, palm=palm, reach=1.9 if palm else .95)
+
+      camera = SimpleNamespace(samples=samples, pictures=0, face=True, hand=True, dim=False)
+      app = Live(DEFAULTS | dict(grab=True, throw=True), d, State(), camera=lambda *a, **k: nullcontext(camera),
+                 clock=lambda: now[0], plugged=lambda: [])
+      app.watch()
+      self.assertEqual(app.grabs, 1)
+      self.assertEqual(app.throws, int(not delayed))
+      self.assertEqual(d.window["workspace"]["id"], 2 if delayed else 3)
+      self.assertFalse(self.record.exists())
 
   def test_reused_address_is_not_restored(self):
     d = Desktop()

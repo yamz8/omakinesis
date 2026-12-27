@@ -271,6 +271,7 @@ class Practice(Live):
     self.note, self.note_until = ("No camera. Plug it in again", "bad"), self.clock() + 2 * self.CHECK
     self.show()
     super().lost(error)
+    self.note_until = 0.0  # clear the disconnection prompt on the first frame back
     if self.leaving():
       raise Finished
 
@@ -381,7 +382,7 @@ class Practice(Live):
       if s.t - self.waiting > 20:
         raise Finished
       if s.t - self.waiting > 1:
-        self.say("Practice paused. Return to the practice windows or press Stop", "bad")
+        self.show()
       return
     self.waiting = None
     if self.asked or (self.next_at and s.t >= self.next_at):
@@ -502,6 +503,8 @@ class Practice(Live):
       return
     l, now = self.lesson, self.clock()
     text, tone = self.note if now < self.note_until else self.prompt
+    if self.waiting is not None and now - self.waiting > 1:
+      text, tone = "Practice paused. Return to the practice windows or press Stop", "bad"
     left = max(0, round(self.TYPING - (now - (self.began or now)))) if l["kind"] == "none" else 0
     self.write(on=True, id=l["id"], kind=l["kind"], index=self.index, count=len(LESSONS), title=l["title"], does=l["does"], how=l["how"], goal=self.goal,
                goals=[NAMES[g] for g in l["goals"]], at=self.at, text=text, tone=tone, warn=self.warning(self.last) if self.last else "",

@@ -174,10 +174,31 @@ setup() {
       sleep 0.1
     done
     omarchy-plugin-enable yamz8.omakinesis
+  elif ! omarchy-shell yamz8.omakinesis attached >/dev/null 2>&1; then
+    # A Git update behind a directory symlink does not trigger the shell's
+    # file watcher. Rescanning keeps old code loaded at the same URL.
+    if active; then fail "Run omakinesis off before upgrading the bar widget."; fi
+    omarchy-shell shell reloadPlugins >/dev/null
+  fi
+  # listPlugins only confirms a layout entry. Wait for the widget itself.
+  local attached=no
+  for _ in {1..30}; do
+    attached=$(omarchy-shell yamz8.omakinesis attached 2>/dev/null || true)
+    if [[ $attached == yes ]]; then break; fi
+    sleep 0.1
+  done
+  if [[ $attached == no ]]; then
+    fail "Omakinesis could not find its mark. Show the built-in Omarchy bar, place Omakinesis outside the tray and rerun setup."
+  elif [[ $attached != yes ]]; then
+    fail "The shell has not loaded the current Omakinesis widget. When convenient, run omarchy restart shell, then omakinesis setup."
   fi
   refresh_shell
   echo
-  echo "Ready. The camera is off until you turn it on."
+  if active; then
+    echo "Ready. Camera control is already running. Run omakinesis off to stop it."
+  else
+    echo "Ready. The camera is off until you turn it on."
+  fi
   echo "Learn the movements:  omakinesis learn"
   echo "Turn it on and off:   omakinesis toggle, or click the mark in the bar"
 }
@@ -378,6 +399,8 @@ case ${1:-} in
   status)
     if ! active; then
       echo "Camera control is off"
+    elif [[ -s $STATE ]] && jq -e '.phase == "off" and .stopping == true' "$STATE" >/dev/null 2>&1; then
+      echo "Camera control is off (finishing cleanup)"
     elif [[ ! -s $STATE ]] || [[ $(phase) == off ]]; then
       echo "Camera control is starting"
     else

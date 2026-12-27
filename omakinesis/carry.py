@@ -65,7 +65,9 @@ class Carry:
     if self.preview and w.get("address") != h["address"]:
       w = next((c for c in self._get("clients") if self._matches(c, h)), {})
     return (self._usable(w) and self._matches(w, h) and w["workspace"]["id"] == h["workspace"]
-            and self._get("activeworkspace").get("id") == h["workspace"] and not self.locked())
+            and self._get("activeworkspace").get("id") == h["workspace"]
+            # A monitor may have moved, been re-scaled or disconnected mid-gesture.
+            and ("area" not in h or self._area(self._monitor(w)) == h["area"]) and not self.locked())
 
   def _dispatch(self, command):
     # All writes, including recovery, use this boundary. Preview is strictly read-only.
@@ -179,9 +181,10 @@ class Carry:
     if not w or w["pinned"] or w["grouped"] or (w["fullscreen"] and not self.fullscreen) or not self._take(w):
       return False
     monitor = self._monitor(w)
-    x1, y1, x2, y2 = self._area(monitor)
+    area = self._area(monitor)
+    x1, y1, x2, y2 = area
     room = [x2 - x1, y2 - y1]
-    self.sides = dict(address=w["address"], pid=w.get("pid"), monitor=monitor, result=w["size"], workspace=w["workspace"].get("id"), floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
+    self.sides = dict(address=w["address"], pid=w.get("pid"), monitor=monitor, area=area, result=w["size"], workspace=w["workspace"].get("id"), floating=w["floating"], began=bool(w["fullscreen"]), full=bool(w["fullscreen"]),
                       mode="maximized" if w["fullscreen"] == 1 else "fullscreen", size=w["size"], signs=[0, 0],
                       center=[w["at"][i] + w["size"][i] / 2 for i in (0, 1)], room=room, least=[self.LEAST * x for x in room], most=[*room])
     return True

@@ -2,7 +2,7 @@
 
 Control an Omarchy desktop with a camera. Head tilt switches workspaces. Optional hand gestures pick up, move, throw and resize windows. **Start with Preview** to see what a gesture would do while leaving windows, focus, the pointer and workspaces alone.
 
-This development build needs Omarchy with its shell, Hyprland, a working systemd user session and a camera. The offline tests use simulated input. Confirm how tracking, the indicator and recovery work on your machine before using live controls with important windows.
+This development build needs Omarchy with its built-in bar, Hyprland, a working systemd user session and a camera. The offline tests use simulated input. Confirm how tracking, the indicator and recovery work on your machine before using live controls with important windows.
 
 ## Set up this version
 
@@ -15,6 +15,8 @@ bin/omakinesis setup
 Setup asks before downloading the pinned Python packages and two models. It checks model downloads, installs the software in `~/.local/share/omakinesis` and links the command and plugin to this checkout. Allow roughly 170 MB of downloads and 600 MB of disk space. The camera stays off.
 
 For an upgrade from a manually linked checkout, first run `omakinesis off`. Update **that same checkout** with Git and rerun setup. Existing links and settings are preserved. The new installer uses a separate environment and model directory, leaving the old `.venv`, `models` and `runs` alone. It refuses links to a different checkout. Update linked installations with Git. A default plugin download may still point to an earlier release.
+
+Setup checks that the widget is attached, even when the camera is off. If an older widget is cached it asks Omarchy to reload plugins, which can close open shell panels. If the old widget persists, run `omarchy restart shell` when a brief refresh of the bar and wallpaper is convenient, then rerun `omakinesis setup`. If the widget reports that it is hidden, keep it outside the tray on the built-in bar.
 
 ## Try it safely
 
@@ -73,7 +75,7 @@ The app runs OpenCV and MediaPipe in a separate network namespace. Startup fails
 
 ## Verification
 
-Run `test/verify.sh` from a clean checkout on Omarchy. It checks the manifest, shell scripts and QML, then runs Python tests, installer and service simulations, and offscreen Quickshell tests. It needs NumPy, ShellCheck, jq, Qt's qmllint, Quickshell and the Omarchy shell files. It uses the installed virtual environment or `.venv` for NumPy. Set `OMAKINESIS_PYTHON` to use a different Python. The Omarchy validator rejects symlinks inside the plugin directory, including an old in-tree virtual environment. Use a clean worktree with that interpreter selected externally.
+Run `test/verify.sh` from the checkout on Omarchy. It checks the distributable plugin files, shell scripts and QML, then runs Python tests, installer and service simulations, and offscreen Quickshell tests. It needs NumPy, ShellCheck, jq, Qt's qmllint, Quickshell and the Omarchy shell files. It uses the installed virtual environment or `.venv` for NumPy. Set `OMAKINESIS_PYTHON` to use a different Python. In a Git checkout the manifest check runs on a temporary copy that excludes ignored files such as the legacy Python environment. An extracted release is validated directly.
 
 ```sh
 # Standard library tests only
@@ -81,6 +83,9 @@ python3 -B -m unittest discover -s test
 
 # Replay the latest guided test or give a specific log as an argument
 python3 -B test/evidence/replay.py
+
+# Use installed models and a sample portrait, with a simulated camera and desktop
+bin/omakinesis python test/evidence/pipeline.py
 
 # Optional offline tracker benchmark with test portraits in testdata/faces/
 bin/omakinesis python test/evidence/measure.py tilts

@@ -63,7 +63,7 @@ ShellRoot {
     interval: 600
     onTriggered: {
       var w = test.widget, s = test.service
-      test.check(!s.hasMark(), "off cannot authorize capture")
+      test.check(s.hasWidget() && !s.hasMark(), "setup must see the widget without authorizing capture")
       test.check(s.options.grab === true, "settings not read")
       for (var mode of ["live", "watch", "test", "check", "learn", "preview"]) {
         s.apply(JSON.stringify({phase: "starting", mode: mode}))
@@ -74,10 +74,10 @@ ShellRoot {
       test.check(s.action === "tilt left" && s.fps === 30 && s.hasMark(), "preview not updated")
       test.check(w.plainTip(s.camera).indexOf("<") === -1, "markup reached the tooltip")
       bar.barHidden = true
-      test.check(!s.hasMark(), "hidden bar allowed capture")
+      test.check(!s.hasWidget() && !s.hasMark(), "hidden bar accepted")
       bar.barHidden = false
       w.inTraySection = true
-      test.check(!s.hasMark(), "drawer allowed capture")
+      test.check(!s.hasWidget() && !s.hasMark(), "drawer accepted")
       w.inTraySection = false
       w.underFullscreen = true
       test.check(s.covered && s.hasMark(), "fullscreen fallback missing")

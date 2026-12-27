@@ -63,7 +63,7 @@ def run(wanted, open_camera=None, state=None) -> int:
     elif camera.rate < SLOW * camera.promised:
       notes.append("The camera sends fewer pictures than it promised, most likely because the room is dim.")
     if rate < 20 and light >= BLACK:
-      notes.append("Carrying will feel slow: this computer needs long for each picture.")
+      notes.append("Window movement may lag. Hand tracking is running below 20 frames per second.")
     if light >= BLACK and not any(s.roll is not None for s in faces + both):
       notes.append("No face was seen. Sit in front of the camera.")
     if not any(s.hand_x is not None for s in hands + both):

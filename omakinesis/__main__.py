@@ -247,7 +247,9 @@ def main():
       subprocess.run(["omarchy-notification-send", "Camera control stopped", str(error)])
     return 1
   finally:
-    state.show(phase="off", mode="off", side="", hand="", box=None, way="")
+    # The worker can remain active until native model shutdown completes.
+    # ExecStopPost replaces this state after finishing recovery.
+    state.show(phase="off", mode="off", stopping=True, side="", hand="", box=None, way="")
 
 
 def exercise(args, options, camera_for_test, state):
