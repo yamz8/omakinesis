@@ -28,13 +28,26 @@ Item {
 
   // A fullscreen window covers the bar. Keep a camera mark above it so both
   // hands can still return from fullscreen. A hidden or missing bar fails closed.
-  readonly property bool covered: marks.some(m => m && m.attached && m.underFullscreen)
+  readonly property bool covered: marks.some(m => m && m.service === root && m.attached && m.underFullscreen)
   readonly property bool watching: phase !== "off" && phase !== "paused" && phase !== "lost" && phase !== "results"
+  // A clipped or transparent parent can hide a widget whose own visible flag
+  // is still true. Check the current layout whenever the worker asks.
+  function onBar(mark) {
+    if (!mark || mark.service !== root || !mark.attached) return false
+    for (let item = mark.parent; item; item = item.parent) {
+      if (item.opacity <= 0) return false
+      if (item.clip || !item.parent) {
+        const center = mark.mapToItem(item, mark.width / 2, mark.height / 2)
+        if (center.x < 0 || center.x >= item.width || center.y < 0 || center.y >= item.height) return false
+      }
+    }
+    return true
+  }
   function hasWidget() {
-    return marks.some(m => m && m.service === root && m.attached)
+    return marks.some(m => onBar(m))
   }
   function hasMark() {
-    return phase !== "off" && phase !== "results" && marks.some(m => m && m.service === root && m.phase === phase && m.attached
+    return phase !== "off" && phase !== "results" && marks.some(m => onBar(m) && m.phase === phase
       && (!m.underFullscreen || !watching || panel.contentRevealed))
   }
 
@@ -129,39 +142,39 @@ Item {
   Timer { id: feedback; interval: 1500 }
   Timer { id: linger; interval: 350; onTriggered: root.done = false }
 
-  FileView {
+  // Re-arm the watch before reading each atomically replaced file so that a
+  // rapid follow-up write (notably the final "off") can't be missed.
+  WatchedFile {
     id: file
     path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/state.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.apply(text())
-    onLoadFailed: root.apply("{}")
+    onTextChanged: root.apply(text)
   }
 
   // The guided practice, only there while it runs.
-  property var lesson: ({})
-  FileView {
+  readonly property var lesson: readObject(lessonFile.text)
+  WatchedFile {
     id: lessonFile
     path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/learn.json"
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.lesson = root.readObject(text())
-    onLoadFailed: root.lesson = ({})
   }
   Loader {
-    active: root.lesson.on === true
+    active: root.mode === "learn" && root.lesson.on === true
     sourceComponent: Learn { page: root.lesson; held: root.hand === "ready" || root.hand === "holding" || root.hand === "spread" }
   }
 
   IpcHandler {
     target: "yamz8.omakinesis"
     // The file does not exist until the first start after login, and a missing file can't be watched.
-    function refresh(): string { file.reload(); lessonFile.reload(); root.readOptions(); return "ok" }
+    function refresh(): string { file.reread(); lessonFile.reread(); root.readOptions(); return "ok" }
     // Setup can verify a loaded widget without authorizing camera access.
     function attached(): string { return root.hasWidget() ? "yes" : "no" }
-    function visible(): string { return root.hasMark() ? "yes" : "no" }
+    function visible(): string {
+      // The worker asks immediately after leaving paused/lost. Require the
+      // current phase and, in fullscreen, a revealed overlay before capture.
+      file.reread()
+      // A first practice page can appear after the launcher's last refresh.
+      if (root.mode === "learn" && root.lesson.on !== true) lessonFile.reread()
+      return root.hasMark() ? "yes" : "no"
+    }
     function state(): string { return JSON.stringify({ phase: root.phase, mode: root.mode, marked: root.hasMark(), side: root.side, progress: root.progress, hand: root.hand, box: root.box, shown: root.showing }) }
   }
 

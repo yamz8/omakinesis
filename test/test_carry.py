@@ -41,8 +41,8 @@ class Desktop:
       w["workspace"]["id"] = w["workspace"]["id"] + int(dest[1:]) if dest.startswith("r") else int(dest)
     elif "window.float" in command:
       w["floating"] = '"on"' in command
-    elif "window.move" in command:
-      w["at"] = [int(x) for x in re.search(r'x = (-?\d+), y = (-?\d+)', command).groups()]
+    elif "window.move" in command or "window.resize" in command:
+      w["at" if "window.move" in command else "size"] = [int(x) for x in re.search(r'x = (-?\d+), y = (-?\d+)', command).groups()]
     if self.interrupt == len(self.sent):
       raise InterruptedError("lost the reply")
     return "ok"
@@ -175,6 +175,20 @@ class Transfers(unittest.TestCase):
     self.assertIn("focus", d.sent[0])
     self.assertFalse(self.record.exists())
 
+  def test_target_cannot_change_while_the_hand_closes(self):
+    for method in ("lift", "hold"):
+      for change in (dict(address="0xb"), dict(pid=222), dict(workspace=dict(id=3))):
+        with self.subTest(method=method, change=change):
+          d = Desktop()
+          c = Carry(d)
+          c.point(0, 0)
+          d.window.update(change)
+          self.assertFalse(getattr(c, method)())
+          self.assertFalse(d.sent)
+          # A new open-hand selection can intentionally target the new client.
+          c.point(0, 0)
+          self.assertTrue(getattr(c, method)())
+
   def test_no_throw_when_locked_or_denied(self):
     for lock in (True, False):
       d = Desktop()
@@ -201,6 +215,46 @@ class Transfers(unittest.TestCase):
     d.lock = False
     d.window["fullscreen"] = 2
     self.assertFalse(c.hold())
+
+  def test_holding_still_does_not_redispatch_geometry(self):
+    d = Desktop()
+    c = Carry(d)
+    self.assertTrue(c.lift() and c.move(3, 0))
+    self.assertEqual(d.window["at"], [800, 200])
+    d.sent.clear()
+    for i in range(30):
+      self.assertTrue(c.move(3 + i / 30, 0))  # pinned to the right edge
+    self.assertFalse(d.sent)
+    self.assertEqual(c.over(), "right")
+    c.drop()
+    self.assertTrue(c.hold() and c.pull(.5))
+    self.assertEqual(d.window["size"], [680, 462])
+    d.sent.clear()
+    for _ in range(30):
+      self.assertTrue(c.pull(.5))
+    self.assertFalse(d.sent)
+    # Geometry still follows the hand if the compositor changes it.
+    d.window["at"] = [0, 0]
+    self.assertTrue(c.pull(.5))
+    self.assertEqual(d.window["at"], [520, 119])
+    self.assertEqual(len(d.sent), 1)
+    d.lock = True
+    self.assertFalse(c.pull(.5))
+
+  def test_clamped_first_step_does_not_overshoot_on_far_side_of_divider(self):
+    d = Desktop(False)
+    d.window["size"] = [250, 624]
+    ask = d.ask
+    def resize(command):
+      if "relative = true" in command:
+        dx = int(re.search(r'x = (-?\d+)', command).group(1))
+        d.window["size"][0] = max(100, d.window["size"][0] - dx)
+        return "ok"
+      return ask(command)
+    d.ask = resize
+    c = Carry(d)
+    self.assertTrue(c.hold() and c.pull(.5))
+    self.assertEqual(d.window["size"], [605, 624])
 
   def test_preview_never_dispatches_or_touches_record(self):
     self.record.parent.mkdir()

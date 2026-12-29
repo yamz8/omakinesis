@@ -53,6 +53,39 @@ class Isolation(unittest.TestCase):
     with patch("subprocess.run", side_effect=replies + [subprocess.TimeoutExpired("shell", 1)]):
       self.assertEqual([desk.shown() for i in range(5)], [True, False, False, False, False])
 
+  def test_notification_body_is_plain_text_and_a_timeout_is_nonfatal(self):
+    desk = live.Hyprland()
+    body = '<img src="https://example.invalid"> Desk camera'
+    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("notify", 2)) as send, redirect_stdout(io.StringIO()):
+      desk.tell("Camera control", body)
+    send.assert_called_once_with(["omarchy-notification-send", "Camera control", "--body-text", body], timeout=2)
+
+  def test_resume_waits_for_overlay_before_opening(self):
+    for phase in ("paused", "lost"):
+      with self.subTest(phase=phase):
+        sleep = Mock()
+        app = live.Live(live.DEFAULTS, self.desktop, live.State(), sleep=sleep)
+        app.state.show(phase=phase)
+        self.desktop.shown.side_effect = [False, False, True]
+        with patch.object(app, "look") as capture:
+          app.watch()
+          self.assertEqual(sleep.call_count, 2)
+          capture.assert_called_once()
+        app.state.show(phase=phase)
+        self.desktop.shown.side_effect = None
+        self.desktop.shown.return_value = False
+        with patch.object(app, "look") as capture, self.assertRaises(guard.Unseen):
+          app.watch()
+        capture.assert_not_called()
+
+  def test_two_hand_model_only_needed_for_stretch(self):
+    for stretch in (False, True):
+      with self.subTest(stretch=stretch), patch.object(live, "protected_camera") as camera:
+        camera.return_value = nullcontext(SimpleNamespace(samples=lambda skip: [], pictures=0))
+        app = live.Live(live.DEFAULTS | dict(grab=True, stretch=stretch), self.desktop, live.State(), plugged=lambda: [])
+        app.watch()
+        camera.assert_called_once_with(self.desktop, "auto", hand=True, two_hands=stretch)
+
   def test_supervision_does_not_need_frames(self):
     for method, bad, why in (("locked", True, guard.Paused), ("shown", False, guard.Unseen)):
       with self.subTest(method=method), patch.object(guard, "Camera") as camera:
@@ -142,6 +175,41 @@ class Isolation(unittest.TestCase):
     self.assertEqual(d.progress, 0)
     self.assertFalse(d.armed)
 
+  def test_sparse_readings_do_not_establish_neutral_position(self):
+    app = live.Live(live.DEFAULTS, self.desktop, live.State())
+    for t in (1, 2.6):
+      app.feed(Sample(t, roll=1, yaw=0))
+    self.assertIsNone(app.tilt)
+    for i in range(1, 17):
+      app.feed(Sample(2.6 + i / 10, roll=1, yaw=0))
+    self.assertIsNotNone(app.tilt)
+
+  def test_idle_sampling_waits_for_rearm_after_a_lost_face(self):
+    app = live.Live(live.DEFAULTS, self.desktop, live.State())
+    camera = SimpleNamespace(resting=False)
+    app.tilt = Tilt()
+    now = 100.
+    for roll in [0] * 8 + [None] * 5 + [0] * 8:
+      sample = Sample(now, roll=roll, yaw=0)
+      app.feed(sample)
+      app.aim(camera, sample)
+      if roll is not None and not app.tilt.armed:
+        self.assertFalse(camera.resting)
+      now += .1
+    self.assertTrue(camera.resting and app.tilt.centered)
+
+  def test_rejected_lift_releases_hand_tracking(self):
+    carry = Mock(held=None, sides=None)
+    carry.target.return_value = [0, 0, 100, 100]
+    carry.lift.return_value = False
+    app = live.Live(live.DEFAULTS | dict(grab=True), self.desktop, live.State(), carry=lambda d: carry)
+    for i in range(24):
+      palm = i < 15
+      app.feed(Sample(100 + i / 20, hand_x=.5, hand_y=.4, hand_size=.1, palm=palm, reach=2 if palm else .8))
+    carry.lift.assert_called_once()
+    self.assertFalse(app.grab.interested)
+    self.assertEqual((app.grabs, app.state.now["hand"], app.state.now["box"]), (0, "", None))
+
   def test_wake_after_blurred_frame_has_no_credit_for_idle_time(self):
     clock = [100.]
     def frames(skip):
@@ -158,6 +226,19 @@ class Isolation(unittest.TestCase):
       app.watch()
     self.assertEqual([step for _, step in switched], ["+1"])
     self.assertGreaterEqual(switched[0][0], 106.85)
+
+  def test_camera_stall_while_centered_requires_a_new_neutral_hold(self):
+    app = live.Live(live.DEFAULTS, self.desktop, live.State())
+    for i in range(30):
+      app.feed(Sample(i / 10, roll=3, yaw=0))
+    self.assertTrue(app.tilt.centered)
+    for i in range(25):
+      app.feed(Sample(15 + i / 10, roll=25, yaw=0))
+    self.assertEqual(app.switches, 0)
+    self.assertEqual(app.tilt.neutral, 3)
+    for i in range(25):
+      app.feed(Sample(18 + i / 10, roll=3 if i < 10 else 25, yaw=0))
+    self.desktop.switch.assert_called_once_with("+1")
 
   def test_either_fist_can_grab_after_two_palms(self):
     for which in (0, 1):
@@ -182,9 +263,11 @@ class Isolation(unittest.TestCase):
     self.assertIn("No hand was seen", output.getvalue())
     self.assertNotIn("Looks good", output.getvalue())
 
-  def diagnostic(self, *args, interrupted=False):
-    samples = [Sample(i / 10, roll=0, yaw=0, light=160) for i in range(4000)]
-    camera = Mock(name="fixture", rate=30)
+  def diagnostic(self, *args, interrupted=False, samples=None):
+    face, hand = args[:2] != ("watch", "swipe"), args[0] == "test" or args[1] == "swipe"
+    if samples is None:
+      samples = [Sample(100 + i / 10, roll=0 if face else None, yaw=0 if face else None, light=160) for i in range(4000)]
+    camera = Mock(name="fixture", rate=30, face=face, hand=hand)
     camera.name = "Fixture"
     camera.samples.return_value = iter(samples)
     display = MagicMock()
@@ -195,14 +278,27 @@ class Isolation(unittest.TestCase):
          patch("subprocess.run"), patch.object(cli, "protected_camera", return_value=nullcontext(camera)) as guarded, \
          patch.object(window, "Window", return_value=display), redirect_stdout(io.StringIO()):
       self.assertEqual(cli.main(), 0)
-      guarded.assert_called_once_with(self.desktop, "auto")
+      guarded.assert_called_once_with(self.desktop, "auto", face=face, hand=hand, two_hands=False)
     display.close.assert_called_once()
     self.assertEqual(track.read_json(live.State().path)["phase"], "off")
+    return display.paint.call_args_list
 
   def test_watch_is_unrecorded_even_on_window_close(self):
     self.diagnostic("watch", "tilt", "--seconds", "1")
     self.diagnostic("watch", "turn", interrupted=True)
     self.assertFalse((self.base / "runs").exists())
+
+  def test_swipe_watch_works_without_a_face_for_the_requested_duration(self):
+    calls = self.diagnostic("watch", "swipe", "--seconds", "3")
+    self.assertTrue(31 <= len(calls) <= 33)
+    self.assertTrue(all(call.kwargs["kind"] == "swipe" for call in calls))
+
+  def test_free_tilt_shows_reversed_workspace_direction(self):
+    live.settings_path().parent.mkdir()
+    live.settings_path().write_text('{"reverse": true}')
+    samples = [Sample(100 + i / 20, roll=0 if i < 90 else 25, yaw=0, light=100) for i in range(200)]
+    calls = self.diagnostic("watch", "tilt", "--seconds", "4", samples=samples)
+    self.assertIn("Would switch left", [call.kwargs.get("line") for call in calls])
 
   def test_guided_recording_uses_live_thresholds_and_replays(self):
     live.settings_path().parent.mkdir()

@@ -14,7 +14,7 @@ cd omakinesis
 bin/omakinesis setup
 ```
 
-Setup asks before downloading the pinned Python packages and two models. It checks model downloads, installs the software in `~/.local/share/omakinesis` and links the command and plugin to this checkout. Allow roughly 170 MB of downloads and 600 MB of disk space. The camera stays off.
+Setup asks before downloading the pinned Python packages and two models. It checks the models, installs the software in `~/.local/share/omakinesis` and links the command and plugin to this checkout. Allow roughly 170 MB of downloads and 600 MB of disk space. The camera stays off. Rerun setup to check the installed models and replace missing or damaged files.
 
 For an upgrade from a manually linked checkout, first run `omakinesis off`. Update **that same checkout** with Git and rerun setup. Existing links and settings are preserved. The new installer uses a separate environment and model directory, leaving the old `.venv`, `models` and `runs` alone. It refuses links to a different checkout. Update linked installations with Git. A default plugin download may still point to an earlier release.
 
@@ -59,9 +59,11 @@ omakinesis watch tilt
 omakinesis test
 ```
 
-Practice teaches all gestures without enabling them for live use. The final typing exercise uses your actual controls and counts accidental actions. Optional calibration proposes a tilt angle and hold time from four successful tilts. Three successful carries can also produce a hand sensitivity suggestion. Review the values on the results screen or in the bar menu. Only **Apply calibration** or `omakinesis apply-calibration` changes your settings. Treat these values as a starting point and check them in Preview.
+Practice teaches all gestures without enabling them for live use. The final typing exercise uses your actual controls and counts accidental actions. If the camera stalls or you leave the practice area, the typing timer restarts. With tilt enabled, losing your face for more than five seconds makes that typing trial inconclusive.
 
-`watch` accepts `tilt`, `turn` or `swipe` and shows a mirrored camera window. `test` compares those three movements with randomized prompts and a quiet interval. It records numeric measurements and uses your configured tilt angle and hold time. Turn and swipe are experimental comparisons. Use Practice and Preview for hand control.
+Optional calibration proposes a tilt angle and hold time from four successful tilts. Three successful carries can also produce a hand sensitivity suggestion. Review the values on the results screen or in the bar menu. Only **Apply calibration** or `omakinesis apply-calibration` changes your settings. Treat these values as a starting point and check them in Preview.
+
+`watch` accepts `tilt`, `turn` or `swipe` and shows a mirrored camera window. It runs only the selected tracker. Swipe works without a visible face, and the tilt result respects `reverse`. `test` compares all three movements with randomized prompts and a quiet interval. It records numeric measurements and uses your configured tilt angle and hold time. Turn and swipe are experimental comparisons. Use Practice and Preview for hand control.
 
 Settings live in `~/.config/omarchy/omakinesis.json` and are read on start. The gesture keys are `tilt`, `grab`, `throw`, `stretch` and `fullscreen`. Additional keys are `angle` (8–40 degrees), `hold` (0.3–3 seconds), `hand_scale` (0.5–2, default 1), `reverse` (swap tilt directions) and `camera`. Choose `auto`, part of the camera name or a device path. Auto prefers an external camera and can switch devices after reconnection. A named camera restricts selection.
 
@@ -86,7 +88,8 @@ python3 -B -m unittest discover -s test
 # Replay the latest guided test or give a specific log as an argument
 python3 -B test/evidence/replay.py
 
-# Use installed models and a sample portrait, with a simulated camera and desktop
+# Check display geometry and dim-light processing, then use installed models
+# and a sample portrait with a simulated camera and desktop
 bin/omakinesis python test/evidence/pipeline.py
 
 # Optional offline tracker benchmark with test portraits in testdata/faces/

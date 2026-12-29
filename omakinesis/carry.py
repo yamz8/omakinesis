@@ -35,7 +35,7 @@ class Carry:
       self.path.unlink(missing_ok=True)  # a half-written record from an old version
     self.loose = self.recovering = bool(self.held)
     self.sides = None
-    self.chosen = self.pointer = None
+    self.forget()
 
   @staticmethod
   def _address(w):
@@ -61,13 +61,15 @@ class Carry:
             and (not h.get("instance") or h["instance"] == os.getenv("HYPRLAND_INSTANCE_SIGNATURE")))
 
   def _current(self, h):
+    """Return the verified client so its geometry can be reused until the next write."""
     w = self._get("activewindow")
     if self.preview and w.get("address") != h["address"]:
       w = next((c for c in self._get("clients") if self._matches(c, h)), {})
-    return (self._usable(w) and self._matches(w, h) and w["workspace"]["id"] == h["workspace"]
-            and self._get("activeworkspace").get("id") == h["workspace"]
-            # A monitor may have moved, been re-scaled or disconnected mid-gesture.
-            and ("area" not in h or self._area(self._monitor(w)) == h["area"]) and not self.locked())
+    if (self._usable(w) and self._matches(w, h) and w["workspace"]["id"] == h["workspace"]
+        and self._get("activeworkspace").get("id") == h["workspace"]
+        # A monitor may have moved, been re-scaled or disconnected mid-gesture.
+        and ("area" not in h or self._area(self._monitor(w)) == h["area"]) and not self.locked()):
+      return w
 
   def _dispatch(self, command):
     # All writes, including recovery, use this boundary. Preview is strictly read-only.
@@ -90,10 +92,17 @@ class Carry:
                 and x["workspace"].get("id") == w["workspace"]["id"] and self._usable(x)), w)
     return w
 
+  @staticmethod
+  def _identity(w):
+    return dict(address=w["address"], pid=w.get("pid"), workspace=w["workspace"]["id"])
+
   def point(self, right, down):
     """Open hands moved this far: on to the next window, when they came to one."""
     w = self._pointed()
-    if not w or w["fullscreen"]:
+    if not w:
+      return
+    self._marked = self._identity(w)
+    if w["fullscreen"]:
       return
     x1, y1, x2, y2 = self._area(self._monitor(w))
     # From the middle of the active window, and as far as a window would be carried by the same movement.
@@ -109,25 +118,28 @@ class Carry:
     others = [c for c in self._get("clients") if c["workspace"].get("id") == w["workspace"]["id"] and c["address"] != w["address"]
               and not c.get("hidden") and not c["pinned"] and not c["grouped"] and self._usable(c)]
     if above := [c for c in others if c["floating"] and not outside(c)]:
-      self.chosen = min(above, key=lambda c: c.get("focusHistoryID", 0))["address"]
+      self._marked = self._identity(min(above, key=lambda c: c.get("focusHistoryID", 0)))
+      self.chosen = self._marked["address"]
     elif tiles := [c for c in others if not c["floating"]]:
       # The nearest, since the edge of the screen and the gaps belong to none.
       tile = min(tiles, key=outside)
       if outside(w) - outside(tile) >= self.NEXT * (x2 - x1):
+        self._marked = self._identity(tile)
         self.chosen = tile["address"]
 
   def forget(self):
-    self.chosen = self.pointer = None
+    self.chosen = self.pointer = self._marked = None
 
   def _take(self, w):
     """From here on it is the active window."""
-    chosen = self.chosen
+    chosen, marked = self.chosen, self._marked
     self.forget()
-    if self.locked() or (chosen and chosen != w["address"]):
-      return False  # the window under the border disappeared
+    identity = self._identity(w)
+    if self.locked() or (chosen and chosen != w["address"]) or (marked and marked != identity):
+      return False  # the target changed while the hand was closing
     if chosen and not self._dispatch(f'focus({{ window = "address:{chosen}" }})'):
       return False
-    return self._current(dict(address=w["address"], pid=w.get("pid"), workspace=w["workspace"]["id"]))
+    return bool(self._current(identity))
 
   def _next(self):
     """The window a grab would take, or None."""
@@ -193,8 +205,6 @@ class Carry:
     """Its size, from how far the hands went apart: 1 is full screen, and less than 0 makes it smaller. A window that
     was full screen only goes back to its place. False when the window is gone."""
     h = self.sides
-    if not self._current(h):
-      return False
     # The way back is a little further, or a hand that trembles would switch it on and off.
     full = part > (-0.4 if h["full"] else -0.2) if h["began"] else part >= (0.75 if h["full"] else 1)
     full = self.fullscreen and full
@@ -208,7 +218,7 @@ class Carry:
     if not full and not h["began"]:
       part = max(-1, min(1, part))
       return self._grow([a + (max(a, b * self.WIDEST) - a) * part if part > 0 else a * (1 + part * (1 - self.SMALLEST)) for a, b in zip(h["size"], h["room"])])
-    return True
+    return bool(self._current(h))
 
   def _neighbours(self):
     h = self.sides
@@ -216,15 +226,20 @@ class Carry:
 
   def _grow(self, size):
     h = self.sides
+    current = self._current(h)
+    if not current:
+      return False
     target = f'window = "address:{h["address"]}"'
     if self.preview:
       h["result"] = [round(x) for x in size]
       return True
     if h["floating"]:
-      if not self._current(h) or not self._dispatch(f'window.resize({{ {target}, x = {round(size[0])}, y = {round(size[1])} }})'):
-        return False
-      x, y = self._on_screen(self._area(h["monitor"]), h["center"], size)
-      return self._current(h) and self._dispatch(f'window.move({{ {target}, x = {x}, y = {y} }})')
+      size = [round(x) for x in size]
+      if current["size"] != size:
+        if not self._dispatch(f'window.resize({{ {target}, x = {size[0]}, y = {size[1]} }})'):
+          return False
+        current = self._current(h)
+      return self._position(h, size, current)
     for axis in (0, 1):
       # A step moves the line between two tiles, so on its far side the window gets smaller. Which side it is on
       # shows in what the first step does.
@@ -248,12 +263,16 @@ class Carry:
         if moved:
           h["signs"][axis] = sign if moved * step > 0 else -sign
           if moved * step < 0:
-            if (after := move(-2 * step * sign)) is None:
+            # The divider may have clamped the first step. Correct only the
+            # distance actually moved, then go the requested distance.
+            if (after := move((step - moved) * h["signs"][axis])) is None:
               return False
             moved = after - now
           # Its neighbours stay usable: what one of them lacks is given back.
+          if moved <= 0:
+            break
           lacks = h["least"][axis] - min([w["size"][axis] for w in self._neighbours()], default=h["least"][axis])
-          if moved > 0 and lacks > 0:
+          if lacks > 0:
             if (after := move(-round(min(moved, lacks)) * h["signs"][axis])) is None:
               return False
             h["most"][axis] = after
@@ -305,12 +324,18 @@ class Carry:
     """Keep the whole floating window in view, or its top left if it exceeds the monitor."""
     return [round(max(area[i], min(center[i] - size[i] / 2, area[i + 2] - size[i]))) for i in (0, 1)]
 
+  def _position(self, h, size, current):
+    if not current:
+      return False
+    x, y = self._on_screen(h["area"], h["center"], size)
+    return current["at"] == [x, y] or self._dispatch(f'window.move({{ window = "address:{h["address"]}", x = {x}, y = {y} }})')
+
   def move(self, right, down) -> bool:
     """Where the window is now, from how far the hand went since the grab. False when the window is gone."""
     h = self.held
     if not self.loose:
       if max(abs(right), abs(down)) < self.LOOSE:
-        return self._current(h)
+        return bool(self._current(h))
       if not self._loosen():
         self.cancel()
         return False
@@ -318,8 +343,7 @@ class Carry:
     scale = (x2 - x1) / self.SPAN
     self.across = (h["start"][0] + right * scale - x1) / (x2 - x1)  # of the screen, also past its edges
     h["center"] = [min(max(h["start"][0] + right * scale, x1), x2), min(max(h["start"][1] + down * scale, y1), y2)]
-    x, y = self._on_screen(h["area"], h["center"], h["size"])
-    if self._window("move", f'x = {x}, y = {y}'):
+    if self._position(h, h["size"], self._current(h)):
       return True
     self.cancel()
     return False

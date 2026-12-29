@@ -37,13 +37,9 @@ class Tilt:
     self.steady, self.rise, self.calm, self.gap = steady, rise, calm, gap
     self.max_yaw, self.smooth, self.follow, self.settle = max_yaw, smooth, follow, settle
     self.neutral = self.facing = 0.0
-    self.value = None
-    self.side = ""
-    self.armed = False
-    self.progress = 0.0
-    self._at = self._last = self._calm_from = self._left = self._before = None
+    self._before = None
     self._hold: list[tuple[float, float]] = []
-    self._settled = (0.0, 0.0)
+    self.reset()
 
   def center(self, roll, yaw):
     """This person's normal posture."""
@@ -59,9 +55,10 @@ class Tilt:
       return None
     if s.yaw is not None:
       away = s.yaw - self.facing
-      self.facing += away * self._share(s.t, 2 * self.follow)
       if abs(away) > self.max_yaw:
         return None
+      # A rejected frame must not gradually redefine where the screen is.
+      self.facing += away * self._share(s.t, 2 * self.follow)
     return s.roll
 
   def _share(self, t, seconds) -> float:
@@ -71,18 +68,23 @@ class Tilt:
     self.side, self.progress, self._left = "", 0.0, None
     self._hold.clear()
 
+  def reset(self):
+    """Discard an interrupted movement but keep the calibrated neutral posture."""
+    self._drop()
+    self.armed, self.value = False, None
+    self._at = self._last = self._calm_from = None
+    self._settled = (self.neutral, 0.0)
+
   def feed(self, s: Sample) -> str | None:
     # Stalled capture must never supply the missing part of a hold. A centered
     # detector can still wake after intentionally skipping quiet frames.
     if self._last is not None and s.t - self._last > self.gap and not self.centered:
-      self._drop()
-      self.armed, self._at, self._calm_from = False, None, None
+      self.reset()
     raw = self.read(s)
     if raw is None:
       # One missed picture is nothing. After a longer gap the head may be anywhere, so it has to be calm again first.
       if self._last is None or s.t - self._last > self.gap:
-        self._drop()
-        self.armed, self.value, self._at, self._calm_from = False, None, None, None
+        self.reset()
       return None
     self._at = raw if self._at is None else self._at + (raw - self._at) * self._share(s.t, self.smooth)
     drift = self._share(s.t, self.follow)
@@ -282,6 +284,7 @@ class Grab:
 
   USUAL = 0.1  # a hand's size at a laptop, for measurements that came without one
   NEAR = 0.115  # a larger hand still crosses the screen in two fifths of the picture: more, and it would leave it
+  GAP = 0.25   # a longer gap breaks an unconfirmed palm, fist or release
   GONE = 0.2   # seconds without a flying hand before it counts as thrown
   FLICK = 0.4  # seconds that a flick still counts: people stop their hand before they open it
   LEAVE = 1.5  # hand sizes a second that are enough for a hand on its way out of the picture
@@ -338,6 +341,10 @@ class Grab:
     self._at, self._seen, self._size = (s.hand_x, s.hand_y or 0.0), s.t, s.hand_size or self.USUAL
 
   def feed(self, s: Sample) -> str | None:
+    if self._seen is not None and s.t - self._seen > self.GAP:
+      self._turning = self._still_from = None
+      if not self.engaged:
+        self.progress = 0.0
     if s.hand_x is None or s.reach is None or not self._same_hand(s):
       if self._seen is not None:
         flying = self.holding and (self.over or self._flying(self._seen) or self._left())
@@ -386,14 +393,20 @@ class Grab:
   def _speed(self, t) -> float:
     """The fastest the hand went sideways around this moment, in picture widths a second, or 0 when mostly up or down."""
     fastest = 0.0
-    for i, (t1, x1, y1) in enumerate(self._trail):
-      for t2, x2, y2 in self._trail[i + 1:]:
-        # Over a tenth of a second, because from one picture to the next the measurement trembles.
-        if t2 - t1 >= 0.09:
-          # What it does after it opened, such as going down to the table, is no flick.
-          if -0.03 <= t - t2 <= self.FLICK and abs(x2 - x1) > 1.5 * abs(y2 - y1):
-            fastest = max(fastest, (x2 - x1) / (t2 - t1), key=abs)
-          break
+    end = 0
+    for t1, x1, y1 in self._trail:
+      # Measure across at least 90 ms to ignore shake. The first qualifying
+      # endpoint only moves forward as we walk the time-ordered samples.
+      while end < len(self._trail) and self._trail[end][0] - t1 < 0.09:
+        end += 1
+      if end == len(self._trail):
+        break
+      t2, x2, y2 = self._trail[end]
+      # What it does after it opened, such as going down to the table, is no flick.
+      if -0.03 <= t - t2 <= self.FLICK and abs(x2 - x1) > 1.5 * abs(y2 - y1):
+        speed = (x2 - x1) / (t2 - t1)
+        if abs(speed) > abs(fastest):
+          fastest = speed
     return fastest
 
   def _flying(self, t) -> str:
@@ -475,17 +488,21 @@ class Stretch:
     return "release"
 
   def feed(self, s: Sample) -> str | None:
+    if self._seen is not None and s.t - self._seen > 2 * self.blink:
+      self._turning = self._single = None
+      if not self.armed and not self.holding:
+        self.reset()
     if s.hand_x is None or s.reach is None or s.other is None:
       return self._missing(s.t)
     x, y, size, palm, reach = s.other
     mean = ((s.hand_size or Grab.USUAL) + (size or Grab.USUAL)) / 2
     gap, t = abs(s.hand_x - x), s.t
-    if gap < 0.3 * mean and self.holding and self._start > mean:
+    if gap < 0.3 * mean and (not self.holding or self._start > mean):
       return self._missing(t)  # one hand, found twice
     self._seen = t
     if self.holding:
       if min(s.reach, reach) > self.opened:
-        self._turning = self._turning or t
+        self._turning = t if self._turning is None else self._turning
         if t - self._turning >= self.sure:
           self.holding = False
           return "release"
@@ -499,7 +516,7 @@ class Stretch:
       return None
     if self.armed:
       if max(s.reach, reach) < self.closed:
-        self._turning = self._turning or t
+        self._turning = t if self._turning is None else self._turning
         if t - self._turning >= self.sure:
           self.reset()
           self.holding, self._seen, self._start = True, t, gap
@@ -521,7 +538,7 @@ class Stretch:
     # One of two palms is often not recognized in a picture, though its fingers are clearly stretched.
     both = min(s.reach, reach) > self.OPENED and (s.palm or palm) and abs((s.hand_y or 0.0) - (y or 0.0)) <= self.level * mean
     if both:
-      self._palms, self._since = t, self._since or t
+      self._palms, self._since = t, t if self._since is None else self._since
       self.progress = min(1.0, (t - self._since) / self.arm)
       self.armed = self.armed or self.progress >= 1.0
     elif self._palms is not None and t - self._palms > (self.fresh if self.armed else self.blink):

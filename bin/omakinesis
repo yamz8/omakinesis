@@ -8,7 +8,7 @@ umask 077
 
 ROOT=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
 UNIT=omakinesis
-STATE="$XDG_RUNTIME_DIR/omakinesis/state.json"
+STATE="${XDG_RUNTIME_DIR:-}/omakinesis/state.json"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/omakinesis.json"
 # Not in this folder, because Omarchy refuses to update a plugin that has links in it, and Python's folder is full of them.
 SOFTWARE="${XDG_DATA_HOME:-$HOME/.local/share}/omakinesis"
@@ -55,7 +55,7 @@ EOF
 fail() {
   echo "$1" >&2
   if [[ ! -t 2 ]]; then
-    omarchy-notification-send "Camera control" "$1" >/dev/null 2>&1 || true
+    omarchy-notification-send "Camera control" --body-text "$1" >/dev/null 2>&1 || true
   fi
   exit 1
 }
@@ -83,16 +83,16 @@ has_python() {
   [[ -x $PYTHON && $(cat "$SOFTWARE/made-for" 2>/dev/null) == $(fingerprint) ]]
 }
 
-has_model() {
-  [[ -s $SOFTWARE/models/$1 ]]
+matches_model() {
+  [[ -f $1 && -r $1 && $(sha256sum <"$1" | cut -d' ' -f1) == "$2" ]]
 }
 
 need_software() {
-  if ! has_python || ! has_model face_landmarker.task || ! has_model gesture_recognizer.task; then
+  if ! has_python || [[ ! -s $SOFTWARE/models/face_landmarker.task || ! -s $SOFTWARE/models/gesture_recognizer.task ]]; then
     if [[ ! -t 2 ]]; then
       # A click in the bar: the setup needs a window to ask and to show how far it is.
       local path="$ROOT/bin/omakinesis"
-      omarchy-launch-floating-terminal-with-presentation "${path@Q} setup"
+      omarchy-launch-floating-terminal-with-presentation "${path@Q} setup" 9>&-
       exit 1
     fi
     fail "The camera software is not in place yet, or not for this version. Run: $(if [[ -e $COMMAND ]]; then echo omakinesis; else echo "$ROOT/bin/omakinesis"; fi) setup"
@@ -114,13 +114,19 @@ confirmed() {
 
 # Every part is only done when it is missing, so running it again repairs or updates.
 setup() {
-  local model name sum where new
+  local model name sum where new missing=()
   can_link "$ROOT/bin/omakinesis" "$COMMAND"
   can_link "$ROOT" "$PLUGIN"
   if ! (offline true) 2>/dev/null; then
     fail "The network can't be closed off for the camera software on this system, so it is not installed."
   fi
-  if ! has_python || ! has_model face_landmarker.task || ! has_model gesture_recognizer.task; then
+  # Recheck cached files here so setup repairs damage without hashing both
+  # models on every camera start.
+  for model in "${MODELS[@]}"; do
+    read -r name sum _ <<<"$model"
+    matches_model "$SOFTWARE/models/$name" "$sum" || missing+=("$model")
+  done
+  if ! has_python || (( ${#missing[@]} )); then
     echo "Omakinesis sees movement with MediaPipe, a library from Google, and OpenCV."
     echo "They go into $SOFTWARE: about 170 MB to download, 600 MB on the disk."
     echo "They run without a network, and no picture is saved."
@@ -145,18 +151,20 @@ setup() {
     fi
     fingerprint >"$SOFTWARE/made-for"
   fi
-  for model in "${MODELS[@]}"; do
+  for model in "${missing[@]}"; do
     read -r name sum where <<<"$model"
-    if ! has_model "$name"; then
-      echo "Getting $name"
-      new="$SOFTWARE/models/$name.new"
-      curl -fsSL --retry 2 -o "$new" "https://storage.googleapis.com/mediapipe-models/$where/$name"
-      if [[ $(sha256sum "$new" | cut -d' ' -f1) != "$sum" ]]; then
-        rm -f "$new"
-        fail "$name is not the file this was made with, so it is not used."
-      fi
-      mv "$new" "$SOFTWARE/models/$name"
+    echo "Getting $name"
+    new=$(mktemp "$SOFTWARE/models/$name.XXXXXX")
+    if ! curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 --max-time 120 --max-filesize 16M \
+        -o "$new" "https://storage.googleapis.com/mediapipe-models/$where/$name"; then
+      rm -f "$new"
+      fail "Could not download $name. Run setup again to retry."
     fi
+    if ! matches_model "$new" "$sum"; then
+      rm -f "$new"
+      fail "$name is not the file this was made with, so it is not used."
+    fi
+    mv -fT "$new" "$SOFTWARE/models/$name"
   done
 
   link "$ROOT/bin/omakinesis" "$COMMAND"
@@ -250,7 +258,17 @@ uninstall() {
 }
 
 active() {
-  systemctl --user --quiet is-active "$UNIT" 2>/dev/null
+  local state
+  if state=$(systemctl --user is-active "$UNIT" 2>/dev/null); then
+    return 0
+  fi
+  # is-active also exits nonzero during startup and shutdown. A stop must
+  # still reach these units. A failed query cannot confirm the camera is off.
+  case $state in
+    activating|deactivating) return 0 ;;
+    inactive|failed|unknown) return 1 ;;
+    *) fail "Cannot check camera control. Check your systemd user session." ;;
+  esac
 }
 
 phase() {
@@ -292,6 +310,9 @@ start() {
     check|watch|test) foreground=(--pipe --wait) ;;
   esac
   systemd-run --user --quiet --collect --unit="$UNIT" --description="Camera control" \
+    --setenv="XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}" \
+    --setenv="XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}" \
+    --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" \
     --property=TimeoutStopSec=8 \
     --property=ExecStopPost="\"$ROOT/bin/omakinesis\" clean $kind" \
     "${foreground[@]}" "$ROOT/bin/omakinesis" worker "$@"
@@ -350,7 +371,7 @@ turn_off() {
 }
 
 set_option() {
-  local name=$1 value=${2:-toggle} new current=off
+  local name=$1 value=${2:-toggle} before new current=off
   if active; then
     current=$(mode)
     case $current in
@@ -359,6 +380,7 @@ set_option() {
     esac
   fi
   write_settings
+  before=$(jq -es 'select(length == 1) | .[0] | objects' "$CONFIG") || fail "Check the settings in $CONFIG."
   case $value in
     on) value=true ;;
     off) value=false ;;
@@ -371,9 +393,14 @@ set_option() {
     | if $value and ($name == "throw" or $name == "stretch" or $name == "fullscreen") then .grab = true else . end
     | if $name == "grab" and ($value | not) then .throw = false | .stretch = false else . end
     | if .stretch == false then .fullscreen = false else . end
-  ' "$CONFIG") || fail "Check the settings in $CONFIG."
+  ' <<<"$before") || fail "Check the settings in $CONFIG."
   if jq -e '.tilt == false and .grab != true' <<<"$new" >/dev/null; then
     fail "One of tilt and grab has to stay on. To stop both, turn camera control off."
+  fi
+  # Repeating a setting should not interrupt a gesture or reopen the camera.
+  if [[ $new == "$before" ]]; then
+    echo "$name is already $(if [[ $value == true ]]; then echo on; else echo off; fi)."
+    return
   fi
   # Resolve dotfile links before replacing a complete file in its own directory.
   local target temp
@@ -389,6 +416,25 @@ set_option() {
     refresh_shell
   fi
 }
+
+case ${1:-} in
+  -h|--help|help) usage; exit 0 ;;
+  on|off|toggle|status|preview|apply-calibration)
+    if (( $# != 1 )); then usage >&2; exit 1; fi ;;
+  tilt|grab|throw|stretch|fullscreen)
+    if (( $# > 2 )); then usage >&2; exit 1; fi ;;
+  setup|uninstall)
+    if (( $# > 2 )) || [[ $# == 2 && $2 != --yes ]]; then usage >&2; exit 1; fi ;;
+esac
+[[ -n ${XDG_RUNTIME_DIR:-} ]] || fail "Set XDG_RUNTIME_DIR in your desktop session."
+
+# Serialize background starts and settings restarts with Stop. Foreground
+# diagnostics and interactive installation must never hold this lock.
+case ${1:-} in
+  on|off|toggle|preview|learn|tilt|grab|throw|stretch|fullscreen|apply-calibration)
+    exec 9>"$XDG_RUNTIME_DIR/omakinesis.lock"
+    flock 9 ;;
+esac
 
 case ${1:-} in
   setup) setup "${2:-}" ;;
@@ -435,6 +481,5 @@ case ${1:-} in
   clean)
     PYTHONPATH="$ROOT" exec /usr/bin/python3 -B -P -m omakinesis clean "${2:-live}"
     ;;
-  -h | --help | help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

@@ -918,7 +918,7 @@ assert Carry(P(ask=None)).held is None
 
 # Whatever ends it is said on the screen, also an error nobody thought of.
 said, real = [], (live.subprocess, live.Live.run)
-live.subprocess = P(run=lambda command: said.append(command[-1]))
+live.subprocess = P(run=lambda command, **kwargs: said.append(command[-1]))
 for error, words in ((RuntimeError("No camera found."), "No camera found."), (KeyError("id"), "KeyError")):
   def fall(self): raise error
   live.Live.run = fall
@@ -943,10 +943,10 @@ mkdir -p "$FAKE"/{bin,data/omakinesis/{models,venv/bin},stubs,config,home}
 SOFTWARE="$FAKE/data/omakinesis"
 cp "$ROOT/bin/omakinesis" "$FAKE/bin/"
 cp "$ROOT/requirements.txt" "$FAKE/"
-printf '#!/bin/bash\nexit 3\n' >"$FAKE/stubs/systemctl"
+printf '#!/bin/bash\necho inactive\nexit 3\n' >"$FAKE/stubs/systemctl"
 printf '#!/bin/bash\necho started >>"%s/started"\n' "$FAKE" >"$FAKE/stubs/systemd-run"
 # shellcheck disable=SC2016 # Expanded when the stub runs.
-printf '#!/bin/bash\necho "$2" >>"%s/said"\n' "$FAKE" >"$FAKE/stubs/omarchy-notification-send"
+printf '#!/bin/bash\n[[ $2 == --body-text ]] || exit 1\necho "$3" >>"%s/said"\n' "$FAKE" >"$FAKE/stubs/omarchy-notification-send"
 printf '#!/bin/bash\n' >"$FAKE/stubs/omarchy-shell"
 # shellcheck disable=SC2016 # Expanded when the stub runs.
 printf '#!/bin/bash\necho "$1" >>"%s/opened"\n' "$FAKE" >"$FAKE/stubs/omarchy-launch-floating-terminal-with-presentation"
@@ -956,9 +956,17 @@ echo "$$ $(id -u) $(tail -n +3 /proc/net/dev | cut -d: -f1 | xargs) $([[ -S /run
 SH
 chmod +x "$FAKE"/stubs/* "$SOFTWARE/venv/bin/python"
 omakinesis() {
-  HOME="$FAKE/home" PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" XDG_DATA_HOME="$FAKE/data" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
+  HOME="$FAKE/home" PATH="$FAKE/stubs:$PATH" XDG_CONFIG_HOME="$FAKE/config" XDG_DATA_HOME="$FAKE/data" \
+    XDG_STATE_HOME="$FAKE/state" "$FAKE/bin/omakinesis" "$@" 2>/dev/null
 }
 export XDG_RUNTIME_DIR="$FAKE/home"
+mkdir -p "$FAKE/config/omarchy"
+for bad in 'null' '{}{}' '[]'; do
+  echo "$bad" >"$FAKE/config/omarchy/omakinesis.json"
+  if omakinesis grab on; then echo "Refuse malformed settings" >&2; exit 1; fi
+  [[ $(<"$FAKE/config/omarchy/omakinesis.json") == "$bad" ]]
+done
+rm "$FAKE/config/omarchy/omakinesis.json"
 omakinesis throw on >/dev/null
 jq -e '.grab and .throw and (.stretch | not)' "$FAKE/config/omarchy/omakinesis.json" >/dev/null
 omakinesis fullscreen on >/dev/null
@@ -990,15 +998,53 @@ if omakinesis grab toggle || ! grep -q "has to stay on" "$FAKE/said"; then
   exit 1
 fi
 
-printf '#!/bin/bash\ncase $* in *is-active*) test -e "%s/on" ;; *stop*) rm "%s/on" ;; esac\n' "$FAKE" "$FAKE" >"$FAKE/stubs/systemctl"
+cat >"$FAKE/stubs/systemctl" <<'SH'
+#!/bin/bash
+set -eu
+fake=$(dirname "$0")/..
+case "$*" in
+  "--user is-active omakinesis")
+    if [[ -e $fake/no-bus ]]; then exit 1; fi
+    if [[ ! -e $fake/on ]]; then echo inactive; exit 3; fi
+    if [[ -s $fake/on ]]; then cat "$fake/on"; exit 3; fi
+    echo active ;;
+  "--user stop omakinesis") rm "$fake/on" ;;
+  *) exit 1 ;;
+esac
+SH
 cat >"$FAKE/stubs/systemd-run" <<'SH'
 #!/bin/bash
 set -eu
 fake=$(dirname "$0")/..
+# The service start is the gap between a restart's Stop and the next worker.
+# Background restarts must serialize with Stop, long diagnostics must not.
+if [[ $* == *" --wait "* ]]; then
+  flock -n "$XDG_RUNTIME_DIR/omakinesis.lock" true
+elif flock -n "$XDG_RUNTIME_DIR/omakinesis.lock" true; then
+  exit 1
+fi
 echo "${@: -3}" >>"$fake/started"
 echo "$*" >>"$fake/units"
 touch "$fake/on"
 SH
+for phase in activating deactivating; do
+  echo "$phase" >"$FAKE/on"
+  omakinesis off >/dev/null
+  [[ ! -f $FAKE/on ]]
+done
+[[ $(omakinesis status) == "Camera control is off" ]]
+touch "$FAKE/no-bus"
+for command in status off on; do
+  if omakinesis "$command" >/dev/null; then
+    echo "Cannot confirm camera state without the user service manager" >&2
+    exit 1
+  fi
+done
+rm "$FAKE/no-bus"
+if omakinesis on --help || omakinesis preview --unknown || omakinesis uninstall --yes --unknown || [[ -e $FAKE/started ]]; then
+  echo "Unexpected arguments must not start the camera or remove software" >&2
+  exit 1
+fi
 omakinesis learn --save >/dev/null
 omakinesis learn >/dev/null
 if omakinesis learn --other || [[ $(sed "s|.*/||" "$FAKE/started" | xargs) != "run --learn --save worker run --learn" ]]; then
@@ -1011,6 +1057,9 @@ omakinesis preview >/dev/null
 echo '{"mode":"preview","phase":"watching"}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
 omakinesis throw on >/dev/null
 [[ $(tail -1 "$FAKE/started") == "worker run --preview" ]]
+starts=$(wc -l <"$FAKE/started")
+omakinesis throw on >/dev/null
+[[ $(wc -l <"$FAKE/started") == "$starts" ]]
 echo '{"mode":"off","phase":"off","stopping":true}' >"$XDG_RUNTIME_DIR/omakinesis/state.json"
 [[ $(omakinesis status) == "Camera control is off (finishing cleanup)" ]]
 omakinesis off >/dev/null
@@ -1020,6 +1069,7 @@ for command in check "watch tilt" "test --count 1"; do
   echo "{\"mode\":\"${arguments[0]}\",\"phase\":\"watching\"}" >"$XDG_RUNTIME_DIR/omakinesis/state.json"
   last=$(tail -1 "$FAKE/units")
   [[ $last == *"--unit=omakinesis"* && $last == *"clean ${arguments[0]} --pipe --wait"* && $last == *"worker $command" ]]
+  [[ $last == *"--setenv=XDG_CONFIG_HOME=$FAKE/config"* && $last == *"--setenv=XDG_DATA_HOME=$FAKE/data"* && $last == *"--setenv=XDG_STATE_HOME=$FAKE/state"* ]]
   if omakinesis grab toggle; then echo "Diagnostics must not restart live mode" >&2; exit 1; fi
   omakinesis off >/dev/null
   [[ ! -e $FAKE/on ]]

@@ -15,7 +15,39 @@ import cv2
 import numpy as np
 
 from measure import Scene
-from omakinesis import cameras, live, track
+from omakinesis import cameras, live, track, window
+
+
+def check_display():
+  """The mirrored diagnostic view keeps every corner and the landmark coordinates."""
+  for width, height in ((640, 480), (1280, 720), (1280, 480)):
+    picture = np.full((height, width, 3), 64, dtype=np.uint8)
+    picture[:8, :8], picture[-8:, -8:] = 100, 200
+    m = SimpleNamespace(picture=picture, eyes=None)
+    view = window.Window(m, show=False)
+    for footer in ("", "1 of 6"):
+      image = view.paint(None, footer=footer)
+      x, y = view.place((0, 0))
+      right, bottom = view.place((1, 1))
+      assert image[y, right, 0] == 100 and image[bottom, x, 0] == 200
+      assert abs((right - x + 1) - (bottom - y + 1) * width / height) < 2
+    view.close()
+
+
+def check_brightening():
+  """The native 16-bit lookup must match the original tone curve, even at 3 × 255."""
+  rng = np.random.default_rng(37)
+  measure = track.Measure(face=False, hand=False)
+  frames = []
+  for light in (30, 7, 5, 6, 25):
+    frame = rng.integers(0, 2 * light, (96, 128, 3), dtype=np.uint8)
+    frame[:8, :8] = 255
+    frames = frames[-2:] + [frame] if light < track.VERY_DARK else [frame]
+    total = cv2.GaussianBlur(np.sum(frames, axis=0, dtype=np.uint16), (5, 5), 0)
+    white = max(8.0 * len(frames), float(np.percentile(total[::4, ::4], 97)))
+    expected = (np.clip(total / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
+    np.testing.assert_array_equal(measure.brighten(frame, light), expected)
+  measure.close()
 
 
 def trial(path, brightness):
@@ -92,5 +124,7 @@ if __name__ == "__main__":
   if not args.portrait.is_file():
     parser.error("Supply a test portrait with a single visible face.")
   cv2.setNumThreads(1)
+  check_display()
+  check_brightening()
   for light in (1., .1):
     trial(args.portrait, light)

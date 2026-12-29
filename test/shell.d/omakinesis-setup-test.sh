@@ -16,10 +16,13 @@ version=$(/usr/bin/python3 -V)
 for model in face_landmarker gesture_recognizer; do
   echo "placeholder" >"$software/models/$model.task"
 done
+# Pin the two tiny fixtures in the isolated launcher, keeping real hash checks.
+fixture=$(sha256sum <"$software/models/face_landmarker.task" | cut -d' ' -f1)
+sed -Ei "s/(\.task )[a-f0-9]{64} /\1$fixture /" "$checkout/bin/omakinesis"
 
 # Give setup only the commands needed for its local work. No access to desktop
 # programs, package managers, camera tools or download clients through PATH.
-for tool in cat cut dirname id jq ln mkdir readlink sha256sum; do
+for tool in cat cut dirname id jq ln mkdir mktemp mv readlink rm sha256sum; do
   ln -s "$(command -v "$tool")" "$tools/$tool"
 done
 cat >"$tools/stub" <<'SH'
@@ -28,8 +31,14 @@ set -eu
 name=${0##*/}
 case "$name $*" in
   "unshare "*" true") exit 0 ;;
+  "curl "*"/face_landmarker.task")
+    [[ -e $HOME/repair ]] || exit 1
+    while [[ $1 != -o ]]; do shift; done
+    cat "$HOME/repair" >"$2"
+    ;;
   "omarchy-cmd-missing v4l2-ctl") exit 1 ;;
-  "systemctl --user --quiet is-active omakinesis") [[ -f $HOME/running ]] || exit 3 ;;
+  "systemctl --user is-active omakinesis")
+    if [[ -f $HOME/running ]]; then echo active; else echo inactive; exit 3; fi ;;
   "omarchy-notification-send "*) exit 0 ;;
   "sleep 0.1") exit 0 ;;
   "omarchy-shell shell reloadPlugins") echo yes >"$HOME/reloaded" ;;
@@ -81,6 +90,23 @@ grep -Fq 'Ready. The camera is off' "$home/out"
 echo yes >"$home/running"
 setup "$command_path"
 grep -Fq 'Camera control is already running' "$home/out"
+
+# A corrupt but nonempty cache needs repair. Never replace it with an
+# unchecked download or leave a partial file on a failed retry.
+new_home repair
+echo damaged >"$software/models/face_landmarker.task"
+echo partial >"$home/repair"
+if setup "$checkout/bin/omakinesis"; then
+  echo "Setup accepted a damaged model" >&2
+  exit 1
+fi
+grep -Fq "not the file" "$home/out"
+[[ $(<"$software/models/face_landmarker.task") == damaged ]]
+if compgen -G "$software/models/face_landmarker.task.*" >/dev/null; then exit 1; fi
+echo placeholder >"$home/repair"
+setup "$checkout/bin/omakinesis"
+cmp "$software/models/face_landmarker.task" "$home/repair"
+[[ $(grep -c '^curl ' "$home/calls") == 2 ]]
 
 # Main's manual installer already created these links. Preserve both links and
 # any user settings when upgrading, including when invoked through the link.
