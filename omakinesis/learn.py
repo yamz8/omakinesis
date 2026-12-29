@@ -90,6 +90,7 @@ class Practice(Live):
     self.note = self.prompt = self.coming = ("", "")
     self.note_until = self.coming_from = self.next_at = 0.0
     self.began = self.seen_from = self.last = None
+    self.tracking_lost = False
     self.pictures, self.before, self.lens = [], None, None
     self.asked = ""  # next or stop, from the buttons
     if save:
@@ -232,6 +233,10 @@ class Practice(Live):
       self.carry.forget()
       self.carry.fullscreen = self.options["fullscreen"]
       self.tilt, self.still = None, []
+      if kind == "none":
+        # There is no tracking canvas in the typing exercise.
+        (self.folder / "hands.json").unlink(missing_ok=True)
+        self.points = None
       self.fresh_windows()
     elif self.calibration:
       proposal = self.calibration.proposal()
@@ -371,6 +376,12 @@ class Practice(Live):
     self.show()
 
   def feed(self, s):
+    if self.last is not None:
+      gap = s.t - self.last.t
+      if gap > self.FRESH:
+        self.seen_from = None
+      if gap > self.IDLE_GAP:
+        self.began = None
     self.last = s
     if self.asked == "stop" or (self.asked and not self.lesson):
       raise Finished
@@ -382,6 +393,9 @@ class Practice(Live):
           self.calibration.reset_tilt()
         self.tilt, self.still, self.seen_from = None, [], None
         self.began = None
+        if self.points is not None:
+          self.points = None
+          write_json(self.folder / "hands.json", dict(hands=[]))
         self.state.show(side="", progress=0, hand="", palm=0, box=None, way="")
       if s.t - self.waiting > 20:
         raise Finished
@@ -409,10 +423,15 @@ class Practice(Live):
     super().feed(s)
     if self.calibration and self.carry.held and self.grab:
       self.movement = max(self.movement, math.hypot(*self.grab.move))
-    self.began = self.began or s.t
+    if self.began is None:
+      self.began = s.t
+      self.tracking_lost = False
+    if self.goal == "quiet" and self.options["tilt"] and s.t - max(self.began, self.last_face) > self.ALONE:
+      self.tracking_lost = True
     if self.goal == "seen":
       seen = s.hand_x is not None and s.reach is not None and s.reach > 1.5
-      self.seen_from = (self.seen_from or s.t) if seen else None
+      if self.seen_from is None or not seen:
+        self.seen_from = s.t if seen else None
       if seen and s.t - self.seen_from > 2:
         self.results["hello"]["check"] = dict(pictures=self.speed(), light=round(s.light or 0), hand=round(s.hand_size or 0, 2), warning=self.warning(s))
         self.reach()
@@ -421,7 +440,7 @@ class Practice(Live):
         self.cancel()
         self.say("An unintended movement interrupted typing", "bad")
         self.next_at = self.clock() + self.NOTE
-      elif self.options["tilt"] and (self.tilt is None or s.t - self.last_face > self.ALONE):
+      elif self.options["tilt"] and (self.tilt is None or self.tracking_lost):
         self.miss("I couldn't track your head well enough to verify quiet typing")
         self.next_at = self.clock() + self.NOTE
       else:
@@ -516,14 +535,15 @@ class Practice(Live):
 
   def draw(self, s):
     """What the camera sees, as lines: the points of the hands, or how the head leans."""
-    lines = getattr(getattr(self.lens, "measure", None), "lines", [])
-    held = bool(self.carry.held or self.carry.sides)
-    points = dict(hands=[[round(v * 1000) for p in hand for v in p] for hand in lines], held=held,
-                  roll=None if self.tilt is None or self.tilt.value is None else round(self.tilt.value, 1),
-                  progress=round(self.tilt.progress, 2) if self.tilt else 0)
-    if points != self.points:
-      self.points = points
-      write_json(self.folder / "hands.json", points)
+    if self.lesson["kind"] != "none":
+      lines = getattr(getattr(self.lens, "measure", None), "lines", [])
+      held = bool(self.carry.held or self.carry.sides)
+      points = dict(hands=[[round(v * 1000) for p in hand for v in p] for hand in lines], held=held,
+                    roll=None if self.tilt is None or self.tilt.value is None else round(self.tilt.value, 1),
+                    progress=round(self.tilt.progress, 2) if self.tilt else 0)
+      if points != self.points:
+        self.points = points
+        write_json(self.folder / "hands.json", points)
     if self.log:
       r = lambda v: None if v is None else round(v, 3)
       self.log.write(json.dumps(dict(t=r(s.t), lesson=self.lesson and self.lesson["id"], goal=self.goal, x=r(s.hand_x), y=r(s.hand_y), size=r(s.hand_size), reach=r(s.reach), pose=s.pose,

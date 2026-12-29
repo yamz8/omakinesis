@@ -12,19 +12,20 @@ trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" XDG_RUNTIME_DIR="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
-mkdir -p "$tmp"/{plugin,shell,bin}
+mkdir -p "$tmp"/{plugin,shell,bin,omakinesis}
 ln -s "$OMARCHY_PATH/shell/Ui" "$OMARCHY_PATH/shell/Commons" "$tmp/shell/"
 ln -s /usr/bin/false "$tmp/bin/systemctl"
 export PATH="$tmp/bin:$PATH"
 
-# Substitute offscreen windows for the layer surfaces. Give the strip a narrow
-# screen and the results a short one, so both must adapt to limited space.
+# Test both narrow and wide strips. Keep the results panel short so it must
+# scroll to show every goal.
 sed -e 's/PanelWindow {/FloatingWindow {/' \
-    -e 's/anchors { left: true; right: true; bottom: true }/implicitWidth: 640/' \
+    -e 's/anchors { left: true; right: true; bottom: true }/implicitWidth: Number(Quickshell.env("STRIP_WIDTH"))/' \
     -e 's/readonly property int availableHeight: .*/readonly property int availableHeight: 320/' \
     -e '/exclusiveZone:\|WlrLayershell\.\|IdleInhibitor {/d' \
     -e '/^  id: root/a\  readonly property alias message: prompt\n  readonly property alias chips: goals\n  readonly property alias capture: you\n  readonly property alias demo: show\n  readonly property alias totals: summary\n  readonly property alias scores: results\n  readonly property alias panel: end' \
     -e 's/Instantiator {/readonly property alias practiceWindows: windows\n  Instantiator { id: windows/' \
+    -e '/^  id: root/a\  readonly property alias tracking: handsFile' \
     Learn.qml >"$tmp/plugin/Learn.qml"
 
 cat >"$tmp/shell/shell.qml" <<'QML'
@@ -61,6 +62,12 @@ ShellRoot {
         throw new Error("Clipped instructions in " + item.page.title)
       if (item.chips.visible && item.chips.width > item.chips.parent.width)
         throw new Error("Goals extend beyond instructions")
+      if (Quickshell.env("STRIP_WIDTH") === "1280" && item.kind !== "none") {
+        if (!item.capture.visible || !item.tracking.watchChanges || item.seen.roll !== 12)
+          throw new Error("Missing tracking on a wide screen")
+      } else if (item.tracking.watchChanges || item.tracking.path) {
+        throw new Error("Reading tracking data with the canvas hidden")
+      }
       if (item.kind === "none" && (item.capture.visible || item.demo.caption !== "Seconds left"))
         throw new Error("Quiet typing should show a labeled timer without hand tracking")
       if (windows.count !== 3) throw new Error("Expected three practice windows")
@@ -77,6 +84,10 @@ ShellRoot {
       item.page = Object.assign({}, item.page, { prefix: "Another session " })
       if (!current.every((w, i) => w.title === titles[i]))
         throw new Error("Old windows inherited a new identity")
+      if (item.kind === "none") {
+        item.page = Object.assign({}, item.page, { windows: 99 })
+        if (item.wanted !== 0) throw new Error("Unexpected number of practice windows accepted")
+      }
       test.previous = current
       item.page = test.pages[++test.step]
     }
@@ -84,7 +95,8 @@ ShellRoot {
 }
 QML
 
-/usr/bin/python3 -B - <<'PY'
+for width in 640 1280; do
+  STRIP_WIDTH=$width /usr/bin/python3 -B - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -108,6 +120,7 @@ for practice.index in range(len(LESSONS) + 1):
   practice.show()
   pages.append(practice.page)
 os.environ["PRACTICE_PAGES"] = json.dumps(pages)
+(Path.home() / "omakinesis/hands.json").write_text(json.dumps(dict(hands=[[500, 300] * 21], roll=12)))
 with subprocess.Popen(["quickshell", "-p", Path.home() / "shell", "--no-color"],
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as shell:
   try:
@@ -125,5 +138,6 @@ with subprocess.Popen(["quickshell", "-p", Path.home() / "shell", "--no-color"],
     clients = [dict(address=hex(i), workspace=dict(id=3), pid=shell.pid, title=t) for i, t in enumerate(titles, 1)]
     practice.query = {"activeworkspace": {"id": 3}, "activewindow": clients[0], "clients": clients}.__getitem__
     assert practice.ready(), (titles, practice.prefix, shell.pid)
-print("ok - real practice window titles, shell PID, fresh rounds and results")
+print(f"ok - real practice window titles, shell PID, fresh rounds and results at {os.environ['STRIP_WIDTH']} px")
 PY
+done

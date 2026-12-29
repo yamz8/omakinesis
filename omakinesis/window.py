@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import tomllib
 
-WIDTH, HEIGHT, BAR = 960, 640, 128
+WIDTH, HEIGHT, BAR, FOOTER = 960, 640, 128, 40
 TITLE = "Omakinesis"
 WHITE, GRAY, GREEN, RED = (245, 245, 245), (170, 170, 170), (120, 210, 120), (110, 110, 235)
 
@@ -26,6 +26,7 @@ class Window:
   def __init__(self, measure, show=True):
     import cv2
     self.cv2, self.measure, self.show, self.accent = cv2, measure, show, accent()
+    self.view = (0, BAR, WIDTH, HEIGHT - BAR)
     if show:
       cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | getattr(cv2, "WINDOW_GUI_NORMAL", 0))
       cv2.resizeWindow(TITLE, WIDTH, HEIGHT)
@@ -40,7 +41,8 @@ class Window:
 
   def place(self, point):
     """A point in the camera picture, 0 to 1, to window pixels."""
-    return int(point[0] * WIDTH), int(BAR / 2 + (point[1] - 0.5) * WIDTH * 0.75 + HEIGHT / 2)
+    x, y, width, height = self.view
+    return x + round(point[0] * (width - 1)), y + round(point[1] * (height - 1))
 
   def ring(self, image, center, radius, progress, color):
     self.cv2.circle(image, center, radius, GRAY, 3, self.cv2.LINE_AA)
@@ -56,9 +58,14 @@ class Window:
     import numpy as np
     image = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
     if m.picture is not None:
-      full = cv2.resize(cv2.flip(m.picture, 1), (WIDTH, WIDTH * 3 // 4))
-      top = self.place((0, 0))[1]
-      image[BAR:] = full[BAR - top:HEIGHT - top]
+      # Preserve the camera's field of view and the measured eye-line angle.
+      rows, columns = m.picture.shape[:2]
+      available = HEIGHT - BAR - (FOOTER if footer else 0)
+      scale = min(WIDTH / columns, available / rows)
+      w, h = max(1, round(columns * scale)), max(1, round(rows * scale))
+      x, y = (WIDTH - w) // 2, BAR + (available - h) // 2
+      self.view = x, y, w, h
+      cv2.flip(cv2.resize(m.picture, (w, h)), 1, dst=image[y:y+h, x:x+w])
     sign = {"left": -1, "right": 1}.get(side, 0)
     color = {"good": GREEN, "bad": RED}.get(mark, self.accent)
     if m.eyes and kind in ("tilt", "turn"):
@@ -86,7 +93,7 @@ class Window:
     self.text(image, title, 40, 0.8, GRAY)
     self.text(image, line, 96, 1.3, {"good": GREEN, "bad": RED}.get(mark, WHITE), 2)
     if footer:
-      cv2.rectangle(image, (0, HEIGHT - 40), (WIDTH, HEIGHT), (24, 24, 24), -1)
+      image[-FOOTER:] = (24, 24, 24)
       self.text(image, footer, HEIGHT - 13, 0.6, GRAY)
     if self.show:
       cv2.imshow(TITLE, image)

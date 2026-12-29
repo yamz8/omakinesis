@@ -228,9 +228,14 @@ def main():
     if mode in ("live", "preview"):
       return live.run(preview=args.preview, state=state)
 
+    # Free practice needs just one tracker. The comparison and camera check
+    # use both, but never need a second hand.
+    face = mode != "watch" or args.kind != "swipe"
+    hand = mode != "watch" or args.kind == "swipe"
+
     @contextmanager
     def camera_for_test(wanted):
-      with protected_camera(desktop, wanted) as camera:
+      with protected_camera(desktop, wanted, face=face, hand=hand, two_hands=False) as camera:
         state.show(phase="watching", camera=camera.name, fps=round(camera.rate, 1))
         yield camera
 
@@ -244,7 +249,7 @@ def main():
   except (RuntimeError, OSError, subprocess.TimeoutExpired, Unseen, Paused) as error:
     print(error, file=sys.stderr)
     if args.verb == "run":
-      subprocess.run(["omarchy-notification-send", "Camera control stopped", str(error)])
+      desktop.tell("Camera control stopped", str(error))
     return 1
   finally:
     # The worker can remain active until native model shutdown completes.
@@ -267,7 +272,8 @@ def exercise(args, options, camera_for_test, state):
     ):
       def samples():
         for sample in camera.samples():
-          state.show(face=sample.roll is not None, handSeen=sample.hand_x is not None)
+          state.show(face=sample.roll is not None if camera.face else None,
+                     handSeen=sample.hand_x is not None if camera.hand else None)
           yield sample
       session = Session(samples(), window.paint, log, options)
       if args.verb == "test":
@@ -276,12 +282,20 @@ def exercise(args, options, camera_for_test, state):
         print(f"\n{summary(result)}\n\n  Measurements, no pictures: {path}\n", flush=True)
         session.run(8, title=best, line="Done, thank you", footer="This window closes in {left}")
       else:
-        session.calibrate()
+        title = "Free practice, nothing is switched"
+        if args.kind == "swipe":
+          # Anchor the timer to an actual frame without waiting for a face.
+          session.step(kind=args.kind, title=title, line=HOW[args.kind][0])
+        else:
+          session.calibrate()
         said, clear, until = HOW[args.kind][0], 0.0, session.last.t + args.seconds
         while session.last.t < until:
-          for _, event in session.run(0.5, kind=args.kind, title="Free practice, nothing is switched", line=said):
+          for _, event in session.run(min(0.5, until - session.last.t), kind=args.kind, title=title, line=said):
             if event.startswith(args.kind):
-              said, clear = f"Would switch {event.partition('-')[2]}", session.last.t + 1.5
+              side = event.partition("-")[2]
+              if args.kind == "tilt" and options["reverse"]:
+                side = "left" if side == "right" else "right"
+              said, clear = f"Would switch {side}", session.last.t + 1.5
           if session.last.t > clear:
             said = HOW[args.kind][0]
   except (KeyboardInterrupt, Closed):

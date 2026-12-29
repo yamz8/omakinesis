@@ -16,7 +16,7 @@ from . import cameras
 from .carry import Carry
 from .decide import Grab, Point, Sample, Stretch, Tilt
 from .guard import Paused, Unseen, protected_camera
-from .track import SLOW, read_json, restore_controls, runtime_folder, write_json
+from .track import Movement, SLOW, read_json, restore_controls, runtime_folder, write_json
 
 DEFAULTS = {"tilt": True, "grab": False, "throw": False, "stretch": False, "fullscreen": False, "hand_scale": 1.0, "angle": 16, "hold": 0.8, "reverse": False, "camera": "auto"}
 PLUGIN = "yamz8.omakinesis"
@@ -68,9 +68,9 @@ class Hyprland:
       s.settimeout(2)
       s.connect(str(base / ".socket.sock"))
       s.sendall(command.encode())
-      answer = b""
+      answer = bytearray()
       while part := s.recv(4096):
-        answer += part
+        answer.extend(part)
     return answer.decode()
 
   def locked(self) -> bool:
@@ -85,7 +85,10 @@ class Hyprland:
       return False
 
   def tell(self, title, text):
-    subprocess.run(["omarchy-notification-send", title, text])
+    try:
+      subprocess.run(["omarchy-notification-send", title, "--body-text", text], timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as error:
+      print(f"Could not show notification: {error}", flush=True)
 
   def switch(self, step):
     return self.ask(f'dispatch hl.dsp.focus({{ workspace = "r{step}" }})') == "ok"
@@ -93,6 +96,7 @@ class Hyprland:
 
 class Live:
   FRESH = 0.5     # maximum gap between active hand samples or age of a model result
+  IDLE_GAP = Movement.LONGEST + FRESH  # allow deliberate idle sampling, but not a stalled camera
   CHECK = 1.0     # seconds between looks at the lock screen
   ALONE = 5.0     # seconds without a face before looking less often
   CALM = 1.5      # seconds of a still head that set the center
@@ -103,7 +107,8 @@ class Live:
 
   def __init__(self, options, desktop, state, camera=None, clock=time.monotonic, sleep=time.sleep, carry=Carry, plugged=cameras.plugged, preview=False):
     self.options, self.desktop, self.state = options, desktop, state
-    self.camera, self.clock, self.sleep = camera or partial(protected_camera, desktop), clock, sleep
+    self.camera = camera or partial(protected_camera, desktop, two_hands=options["stretch"])
+    self.clock, self.sleep = clock, sleep
     self.supervised = camera is None
     self.preview = preview
     if preview:
@@ -172,6 +177,8 @@ class Live:
     if s.roll is None or s.yaw is None:
       self.still = []
       return
+    if self.still and s.t - self.still[-1].t > self.FRESH:
+      self.still = []
     self.still = [x for x in self.still if s.t - x.t < self.CALM + 0.2] + [s]
     rolls, yaws = [x.roll for x in self.still], [x.yaw for x in self.still]
     if s.t - self.still[0].t >= self.CALM and max(rolls) - min(rolls) < 6 and max(yaws) - min(yaws) < 10:
@@ -212,8 +219,12 @@ class Live:
         self.stretch.reset()
       else:
         self.did("hold")
-    if self.carry.sides and (not self.carry.pull(self.stretch.pull * self.scale) or event == "release"):
-      self.let_go_of_sides()
+    if self.carry.sides:
+      if not self.carry.pull(self.stretch.pull * self.scale):
+        self.cancel()
+        return True
+      if event == "release":
+        self.let_go_of_sides()
     busy = self.stretch.interested
     if self.stretch.armed and s.other and min(s.reach or 0, s.other[4]) > Stretch.OPENED:
       # What both do together: pulling apart doesn't move the middle between them.
@@ -267,7 +278,10 @@ class Live:
       self.point(s.t, "one", s.hand_x, s.hand_y or 0, s.hand_size)
     elif not self.carry.held and s.t - self.pointed > 0.8:
       self.carry.forget()
-    if event == "grab" and not self.desktop.locked() and self.carry.lift():
+    if event == "grab":
+      if self.desktop.locked() or not self.carry.lift():
+        self.cancel()
+        return
       self.grabs += 1
       self.did("grab")
     elif event and event.startswith("throw") and self.carry.held:
@@ -281,7 +295,8 @@ class Live:
     elif event == "drop":
       self.let_go()
     elif self.carry.held and not self.carry.move(*(dx * self.scale for dx in self.grab.move)):
-      self.let_go()  # the window was closed meanwhile
+      self.cancel()
+      return
     hand = "holding" if self.carry.held else "ready" if self.grab.armed and not self.grab.holding else "palm" if self.grab.progress > 0.3 else ""
     # Around the window that would be taken, and then around the place where it would land.
     way = (self.carry.over() or self.carry.leads(self.grab.flying)) if self.carry.held and self.options["throw"] else ""
@@ -289,11 +304,14 @@ class Live:
     self.state.show(hand=hand, palm=round(self.grab.progress, 1) if hand == "palm" else 0, box=box, way=way, grabs=self.grabs)
 
   def let_go(self):
-    if self.carry and self.carry.held:
-      self.carry.drop()
+    if self.carry and self.carry.held and self.carry.drop() is not False:
       self.did("drop")
 
   def feed(self, s):
+    if self.tilt and s.t - self.last_frame > self.IDLE_GAP:
+      # A much later frame could already show a tilted head. Require a new
+      # neutral hold without redefining upright from the returned posture.
+      self.tilt.reset()
     if self.grab and (self.grab.interested or self.stretch.interested):
       if self.desktop.locked() or s.t - self.last_frame > self.FRESH:
         self.cancel()
@@ -342,9 +360,19 @@ class Live:
     """One stretch with the camera on. Returns when the screen locks or the camera has to be opened again."""
     self.tilt, self.still, self.seen = None, [], self.clock()
     self.last_face = self.last_hand = self.last_frame = -10.
+    resuming = self.state.now.get("phase") in ("paused", "lost")
     self.state.show(phase="starting", side="", progress=0, face=None, handSeen=None, fps=0, action=None)
     try:
-      self.look_around()
+      # On unlock or reconnect a fullscreen overlay may still be appearing.
+      # Give it the same grace as startup, before opening the device.
+      for attempt in range(10):
+        try:
+          self.look_around()
+          break
+        except Unseen:
+          if not resuming or attempt == 9:
+            raise
+          self.sleep(.1)
       self.look()
     except Paused:
       pass
@@ -361,8 +389,14 @@ class Live:
       camera.face = not (self.grab.engaged or self.stretch.armed or self.stretch.holding) and (self.options["tilt"] or s.t - self.faced > 0.9)
       camera.hand = self.grab.interested or self.stretch.interested or not self.options["tilt"] or not camera.hand
       camera.hands = self.hands(s)
-    # Not while the center is being found: that takes a still head in many pictures.
-    still = not self.options["tilt"] or (self.tilt.value is None or abs(self.tilt.value) < self.tilt.release if self.tilt else s.roll is None and s.t - self.seen > self.CALM)
+    # Centering and rearming both need consecutive readings. A picture per
+    # second at rest would keep resetting the neutral hold after a lost face.
+    if not self.options["tilt"]:
+      still = True
+    elif self.tilt is None:
+      still = s.roll is None and s.t - self.seen > self.CALM
+    else:
+      still = self.tilt.value is None or self.tilt.centered
     camera.resting = still and not (self.grab and (self.grab.interested or self.stretch.interested))
 
   def look(self):
@@ -481,15 +515,16 @@ class Live:
 def run(practice=None, preview=False, state=None) -> int:
   """Run only the selected mode. Practice never hands control to live mode."""
   state = state or State()
+  desktop = Hyprland()
   # Sent by the buttons of the practice, which can be a moment late.
   for name in (signal.SIGUSR1, signal.SIGUSR2):
     signal.signal(name, signal.SIG_IGN)
   try:
     options = settings()
     if practice:
-      practice(dict(options), Hyprland(), state).run()
+      practice(dict(options), desktop, state).run()
     else:
-      Live(options, Hyprland(), state, preview=preview).run()
+      Live(options, desktop, state, preview=preview).run()
   except KeyboardInterrupt:
     return 0
   except Exception as error:
@@ -500,7 +535,7 @@ def run(practice=None, preview=False, state=None) -> int:
     else:
       traceback.print_exc()
       why = f"Something went wrong ({type(error).__name__}). For details: journalctl --user -u omakinesis"
-    subprocess.run(["omarchy-notification-send", "Camera control stopped", why])
+    desktop.tell("Camera control stopped", why)
     return 1
   finally:
     state.show(phase="off", stopping=True, side="", progress=0, hand="", palm=0, box=None, way="")

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -114,6 +115,44 @@ class Lessons(unittest.TestCase):
     self.feed(p, 21, roll=None)
     self.assertEqual(p.results["type"]["done"], 0)
     self.assertTrue(p.results["type"]["misses"])
+
+  def test_returning_for_last_seconds_does_not_verify_quiet_typing(self):
+    p = self.lesson("type")
+    self.feed(p, 15, roll=None)
+    self.feed(p, 6, roll=0)
+    self.assertEqual(p.results["type"]["done"], 0)
+    self.assertTrue(p.results["type"]["misses"])
+
+  def test_camera_gaps_do_not_complete_palm_or_typing_goals(self):
+    p = self.lesson("hello")
+    palm = dict(hand_x=.3, hand_y=.4, hand_size=.1, reach=1.9, palm=True)
+    self.feed(p, .1, **palm)
+    self.now += 3
+    self.feed(p, .1, **palm)
+    self.assertEqual(p.goal, "seen")
+    self.assertTrue((p.folder / "hands.json").exists())
+    self.desk = Desk()
+    p = self.lesson("type")
+    self.feed(p, 3, roll=0)
+    self.now += 25
+    self.feed(p, .1, roll=0)
+    self.assertEqual(p.goal, "quiet")
+    self.assertFalse((p.folder / "hands.json").exists())
+    # Intentional idle sampling can leave a second between observations.
+    for _ in range(21):
+      self.now += 1
+      p.feed(Sample(t=self.now, yaw=0, roll=0))
+    self.assertEqual(p.results["type"]["done"], 1)
+
+  def test_focus_loss_clears_tracking_coordinates(self):
+    p = self.lesson("pick")
+    p.lens = SimpleNamespace(measure=SimpleNamespace(lines=[[(.3, .4)] * 21]))
+    self.feed(p, .1, hand_x=.3, hand_y=.4, reach=1.8, palm=True)
+    self.assertEqual(p.points["hands"], [[300, 400] * 21])
+    self.desk.workspace = 2
+    self.feed(p, .1)
+    self.assertIsNone(p.points)
+    self.assertEqual(json.loads((p.folder / "hands.json").read_text()), {"hands": []})
 
   def test_lock_clears_hands_and_stop_needs_no_frames(self):
     p = self.lesson("pick")

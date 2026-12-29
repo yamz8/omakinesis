@@ -69,7 +69,7 @@ def on_a_network(proc=Path("/proc/net")) -> bool:
 class Measure:
   """Finds the face and hand in one picture. The camera and the recorded test data both go through here."""
 
-  def __init__(self, face=True, hand=True):
+  def __init__(self, face=True, hand=True, two_hands=True):
     if on_a_network():
       raise RuntimeError("The camera software only runs without a network. Start it with the omakinesis command.")
     import cv2
@@ -82,14 +82,23 @@ class Measure:
     self.lines = []  # the 21 points of each hand, mirrored, for the practice to draw
     self.picture, self.eyes, self.palm_at = None, None, None  # what the window draws, mirrored
     video = vision.RunningMode.VIDEO
-    if face:
-      self.face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODELS / "face_landmarker.task")),
-        running_mode=video, output_facial_transformation_matrixes=True))
-    if hand:
-      # Looking for a second hand that is not there takes twice as long, so each number has its own.
-      self.hand, self.both = (vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODELS / "gesture_recognizer.task")), running_mode=video, num_hands=n)) for n in (1, 2))
+    def recognizer(n):
+      return vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
+        base_options=BaseOptions(model_asset_path=str(MODELS / "gesture_recognizer.task")), running_mode=video, num_hands=n))
+    try:
+      if face:
+        self.face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+          base_options=BaseOptions(model_asset_path=str(MODELS / "face_landmarker.task")),
+          running_mode=video, output_facial_transformation_matrixes=True))
+      if hand:
+        # Two-hand searches are slower. Only load that extra model for modes
+        # that can stretch a window, before the first gesture begins.
+        self.hand = recognizer(1)
+        if two_hands:
+          self.both = recognizer(2)
+    except BaseException:
+      self.close()
+      raise
 
   def brighten(self, frame, light):
     """Stretch a dark picture. Only when it is very dark, average three first: that calms the noise which hides
@@ -97,18 +106,23 @@ class Measure:
     import numpy as np
     self.recent = [*self.recent[-2:], frame] if light < VERY_DARK else [frame]
     # The sum keeps the steps between dark shades that an average in whole numbers would lose.
-    total = np.zeros(frame.shape, np.uint16)
-    for one in self.recent:
-      total = self.cv2.add(total, one, dtype=self.cv2.CV_16U)
+    total = self.recent[0].astype(np.uint16)
+    for one in self.recent[1:]:
+      total += one
     total = self.cv2.GaussianBlur(total, (5, 5), 0)
     white = max(8.0 * len(self.recent), float(np.percentile(total[::4, ::4], 97)))
-    table = (np.clip(np.arange(766) / white, 0, 1) ** 0.7 * 235).astype(np.uint8)
-    return table[total]
+    # OpenCV's native lookup expects one entry per uint16 value. At most
+    # three 8-bit frames contribute, so only 0..765 need a tone curve.
+    table = np.zeros(65536, np.uint8)
+    table[:766] = np.clip(np.arange(766) / white, 0, 1) ** 0.7 * 235
+    return self.cv2.LUT(total, table)
 
   def sample(self, frame, t, dim=False, face=True, hand=True, hands=1) -> Sample:
     light = float(frame[::8, ::8].mean())
     if dim:
       frame = self.brighten(frame, light)
+    else:
+      self.recent.clear()
     ms = self.last_ms = max(self.last_ms + 1, int(t * 1000))
     image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB))
     s = Sample(t=t, light=light)
@@ -250,7 +264,7 @@ def restore_controls(found=None) -> None:
 
 
 class Camera:
-  def __init__(self, wanted="auto", face=True, hand=True, guard=lambda: None):
+  def __init__(self, wanted="auto", face=True, hand=True, guard=lambda: None, two_hands=True):
     self.guard = guard
     # MediaPipe's native code logs to stderr whatever its log level, over whatever is on the screen.
     self.stderr = os.dup(2)
@@ -258,7 +272,7 @@ class Camera:
     self.name, self.key, self.exposure = "", "", "automatic"
     self.promised = self.rate = 30.0
     self.pictures = 0
-    self.face = self.hand = True  # what to look for in the next picture; each costs about 30 ms
+    self.face, self.hand = face, hand
     self.hands = 1
     self.resting = False  # nothing is going on: only pictures in which something moved are measured
     self.movement = Movement()
@@ -267,12 +281,12 @@ class Camera:
       quiet = os.open(os.devnull, os.O_WRONLY)
       os.dup2(quiet, 2)
       os.close(quiet)
-      self._open(wanted, face, hand)
+      self._open(wanted, face, hand, two_hands)
     except BaseException:
       self.close()
       raise
 
-  def _open(self, wanted, face, hand):
+  def _open(self, wanted, face, hand, two_hands):
     import cv2
 
     found = cameras.connected()
@@ -281,7 +295,7 @@ class Camera:
     self.device, self.name, self.key = chosen.device, chosen.name, chosen.key
     fourcc, width, height, self.promised = cameras.best_mode(cameras.modes(self.device)) or ("MJPG", 640, 480, 30.0)
     self.size = (width, height)
-    self.measure = Measure(face, hand)
+    self.measure = Measure(face, hand, two_hands)
     for _ in range(3):
       self.guard()
       self.cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
@@ -314,9 +328,11 @@ class Camera:
 
   def _set(self, **values):
     """Change the camera's controls, after writing down what they were."""
-    for name in values:
-      self._kept.setdefault(name, self._own[name]["value"])
-    write_json(saved_controls(self.key), {name: self._kept[name] for name in RESTORE if name in self._kept})
+    # The gain search can try many settings, all with the same original value.
+    if not values.keys() <= self._kept.keys():
+      kept = self._kept | {name: self._own[name]["value"] for name in values}
+      write_json(saved_controls(self.key), {name: kept[name] for name in RESTORE if name in kept})
+      self._kept = kept
     cameras.set_controls(self.device, values)
 
   def _settle(self):

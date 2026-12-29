@@ -20,6 +20,7 @@ BarWidget {
   readonly property bool acceptsUnderFullscreen: true
   readonly property bool attached: !!bar && !bar.barHidden && !inTraySection && visible && opacity > 0
     && button.visible && button.opacity > 0 && width > 0 && height > 0
+    && (button.active ? button.activeColor : button.foreground).a > 0
     && !!root.QsWindow.window && root.QsWindow.window.visible && mark.status === FontLoader.Ready
 
   onServiceChanged: if (service) service.registerMark(root)

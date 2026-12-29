@@ -12,11 +12,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp" XDG_RUNTIME_DIR="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data"
 unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
-mkdir -p "$tmp"/{config/omarchy,plugin,shell}
+mkdir -p "$tmp"/{config/omarchy,omakinesis,plugin,shell}
 ln -s "$OMARCHY_PATH/shell/Ui" "$OMARCHY_PATH/shell/Commons" "$tmp/shell/"
 cp -R BarWidget.qml CameraControls.qml i18n fonts "$tmp/plugin/"
 echo '{"tilt":true, "grab":true}' >"$tmp/config/omarchy/omakinesis.json"
-sed -e 's/OverlayWindow {/Item { property bool shown; property bool contentRevealed: shown/' \
+sed -e 's/OverlayWindow {/Item { property bool shown; property bool contentRevealed: shown \&\& root.reveal/' \
+    -e '/^  id: root/a\  property bool reveal: true\n  readonly property alias ipc: handler' \
+    -e 's/IpcHandler {/IpcHandler { id: handler/' \
     -e '/IdleInhibitor {\|shownKeyboardFocus:\|WlrLayershell.namespace:\|mask: Region/d' Service.qml >"$tmp/plugin/Service.qml"
 echo 'import QtQuick
 Item { property var page; property bool held }' >"$tmp/plugin/Learn.qml"
@@ -24,6 +26,7 @@ Item { property var page; property bool held }' >"$tmp/plugin/Learn.qml"
 cat >"$tmp/shell/shell.qml" <<'QML'
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import qs.Ui
 
 ShellRoot {
@@ -40,6 +43,21 @@ ShellRoot {
     moduleName: pluginId
     shell: api
     barSize: 26
+    barForeground: "white"
+    urgent: "red"
+  }
+  FileView {
+    id: stateFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/omakinesis/state.json"
+    preload: false
+    atomicWrites: true
+    blockWrites: true
+  }
+  FileView {
+    id: lessonFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/omakinesis/learn.json"
+    preload: false
+    blockWrites: true
   }
   FloatingWindow {
     implicitWidth: 160
@@ -101,6 +119,15 @@ ShellRoot {
         proposed:{}, watching:true, fps:20, face:true, handSeen:false}, width:318})
       test.check(tiltOnly.trackingText === "20 fps · Face seen", "inactive hand tracker marked unseen")
       test.check(w.plainTip(s.camera).indexOf("<") === -1, "markup reached the tooltip")
+      host.opacity = 0
+      test.check(!s.hasWidget() && !s.hasMark(), "transparent parent accepted")
+      host.opacity = 1
+      w.x = host.width
+      test.check(!s.hasWidget() && !s.hasMark(), "offscreen widget accepted")
+      w.x = 0
+      bar.barForeground = "transparent"
+      test.check(!s.hasWidget() && !s.hasMark(), "transparent camera mark accepted")
+      bar.barForeground = "white"
       bar.barHidden = true
       test.check(!s.hasWidget() && !s.hasMark(), "hidden bar accepted")
       bar.barHidden = false
@@ -109,6 +136,23 @@ ShellRoot {
       w.inTraySection = false
       w.underFullscreen = true
       test.check(s.covered && s.hasMark(), "fullscreen fallback missing")
+      s.reveal = false
+      for (let phase of ["paused", "lost"]) {
+        // The worker may ask about the new state before a file-change event arrives.
+        stateFile.setText(JSON.stringify({phase:phase, mode:"preview"}))
+        test.check(s.ipc.visible() === "yes" && s.phase === phase, "waiting needs only the widget")
+        stateFile.setText('{"phase":"starting","mode":"preview"}')
+        test.check(s.ipc.visible() === "no" && s.phase === "starting", "reopened before overlay reveal")
+        s.reveal = true
+        test.check(s.ipc.visible() === "yes", "revealed fullscreen overlay rejected")
+        s.reveal = false
+      }
+      s.reveal = true
+      stateFile.setText('{"phase":"starting","mode":"learn"}')
+      lessonFile.setText('{"on":true,"round":1}')
+      test.check(s.ipc.visible() === "yes" && s.lesson.round === 1, "missed initial practice page")
+      stateFile.setText('{"phase":"off"}')
+      test.check(s.ipc.visible() === "no" && s.phase === "off", "stale mark after shutdown")
       s.apply('{"phase":"lost","mode":"preview","action":"tilt left"}')
       test.check(!menu.previewing && !menu.trackingText, "old action shown after disconnect")
       s.apply('{"phase":"watching","side":"left","progress":"1","palm":-10}')
@@ -129,6 +173,17 @@ ShellRoot {
       test.check(w.mode === "live", "legacy active state lost its mode")
       s.unregisterMark(w)
       test.check(!s.hasMark(), "detached widget allowed capture")
+      // Simulate the worker and cleanup writing back-to-back without a refresh.
+      stateFile.setText('{"phase":"off","stopping":true}')
+      stateFile.setText('{"phase":"off","mode":"off"}')
+      verifyStop.start()
+    }
+  }
+  Timer {
+    id: verifyStop
+    interval: 200
+    onTriggered: {
+      test.check(test.widget.phase === "off", "missed camera shutdown without IPC")
       console.log("OMAKINESIS_UI_OK")
       Qt.quit()
     }

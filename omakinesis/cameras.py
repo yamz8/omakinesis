@@ -36,7 +36,11 @@ def ask(device, *what) -> str:
 
 
 def formats(device) -> frozenset:
-  return frozenset(re.findall(r"'(\w+)'", ask(device, "--list-formats")))
+  try:
+    return frozenset(re.findall(r"'(\w+)'", ask(device, "--list-formats")))
+  except subprocess.TimeoutExpired:
+    # One unresponsive node must not prevent using or restoring another lens.
+    return frozenset()
 
 
 def plugged(root=NODES) -> list[str]:
@@ -87,13 +91,14 @@ def choose(found, wanted="auto") -> Found:
 
 def modes(device) -> list[tuple[str, int, int, float]]:
   """Every picture format, size and rate the camera offers."""
-  found, fourcc, size = [], "", (0, 0)
+  found, fourcc, size = [], "", None
   for line in ask(device, "--list-formats-ext").splitlines():
     if match := re.search(r"\[\d+\]: '(\w+)'", line):
-      fourcc = match[1]
-    elif match := re.search(r"Size: Discrete (\d+)x(\d+)", line):
-      size = int(match[1]), int(match[2])
-    elif match := re.search(r"\(([\d.]+) fps\)", line):
+      fourcc, size = match[1], None
+    elif "Size:" in line:
+      match = re.search(r"Size: Discrete (\d+)x(\d+)", line)
+      size = (int(match[1]), int(match[2])) if match else None
+    elif size and (match := re.search(r"\((\d+(?:\.\d+)?) fps\)", line)):
       found.append((fourcc, *size, float(match[1])))
   return found
 
@@ -101,7 +106,7 @@ def modes(device) -> list[tuple[str, int, int, float]]:
 def best_mode(offered) -> tuple[str, int, int, float] | None:
   """The fastest, then the one nearest to 800x600. The tracking needs no more than 640x480, but a camera can cut the
   sides off for that: a Logitech C505 shows 15% less than in 800x600, and near hands leave the picture sooner."""
-  usable = [m for m in offered if m[0] in COLOR]
+  usable = [m for m in offered if m[0] in COLOR and m[1] > 0 and m[2] > 0 and m[3] > 0]
   enough = [m for m in usable if m[1] >= 640 and m[2] >= 480 and m[1] * m[2] <= 1280 * 720] or usable
   if not enough:
     return None

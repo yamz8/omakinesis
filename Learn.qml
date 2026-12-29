@@ -34,7 +34,8 @@ Item {
 
   // ---- The windows. A new round puts fresh ones in their place.
   readonly property int round: page.round || 0
-  readonly property int wanted: page.windows || 0
+  // Each round owns exactly three windows. Never let a malformed page create more.
+  readonly property int wanted: !ended && page.windows === 3 ? 3 : 0
   property int open: 0
   function lay() { open = 0; Qt.callLater(function() { root.open = root.wanted }) }
   onRoundChanged: lay()
@@ -98,14 +99,18 @@ Item {
   // ---- What the camera sees, 30 times a second.
   property var seen: ({ hands: [] })
   FileView {
-    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/hands.json"
-    watchChanges: true
+    id: handsFile
+    // Compact screens and the typing lesson have no tracking canvas.
+    path: strip.visible && you.visible ? (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/omakinesis/hands.json" : ""
+    watchChanges: path !== ""
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
       try {
         var data = JSON.parse(text())
-        root.seen = Array.isArray(data.hands) ? data : { hands: [] }
+        root.seen = Array.isArray(data.hands) && data.hands.length <= 2
+          && data.hands.every(hand => Array.isArray(hand) && hand.length === 42 && hand.every(Number.isFinite))
+          ? data : { hands: [] }
       } catch (error) { root.seen = { hands: [] } }
     }
     onLoadFailed: root.seen = { hands: [] }
